@@ -1222,28 +1222,43 @@ function renderSandboxControls(factions) {
 // ---------------------------------------------------------------------------
 function resizeCanvas() {
   const dpr = window.devicePixelRatio || 1;
-  canvas.width = Math.floor(window.innerWidth * dpr);
-  canvas.height = Math.floor(window.innerHeight * dpr);
+  const rect = canvas.getBoundingClientRect();
+  const cssW = Math.max(1, Math.round(rect.width || window.innerWidth));
+  const cssH = Math.max(1, Math.round(rect.height || window.innerHeight));
+  const targetW = Math.floor(cssW * dpr);
+  const targetH = Math.floor(cssH * dpr);
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
 window.addEventListener('resize', resizeCanvas);
+window.addEventListener('orientationchange', () => setTimeout(resizeCanvas, 80));
+window.visualViewport?.addEventListener('resize', resizeCanvas);
 resizeCanvas();
 
 function screenToWorld(sx, sy) {
-  const cx = window.innerWidth / 2;
-  const cy = window.innerHeight / 2;
+  const rect = canvas.getBoundingClientRect();
+  const w = rect.width || window.innerWidth;
+  const h = rect.height || window.innerHeight;
+  const cx = w / 2;
+  const cy = h / 2;
   return {
-    x: (sx - cx) / state.camera.zoom + state.camera.x,
-    y: (sy - cy) / state.camera.zoom + state.camera.y,
+    x: (sx - rect.left - cx) / state.camera.zoom + state.camera.x,
+    y: (sy - rect.top - cy) / state.camera.zoom + state.camera.y,
   };
 }
 
 function worldToScreen(wx, wy) {
-  const cx = window.innerWidth / 2;
-  const cy = window.innerHeight / 2;
+  const rect = canvas.getBoundingClientRect();
+  const w = rect.width || window.innerWidth;
+  const h = rect.height || window.innerHeight;
+  const cx = w / 2;
+  const cy = h / 2;
   return {
-    x: (wx - state.camera.x) * state.camera.zoom + cx,
-    y: (wy - state.camera.y) * state.camera.zoom + cy,
+    x: (wx - state.camera.x) * state.camera.zoom + cx + rect.left,
+    y: (wy - state.camera.y) * state.camera.zoom + cy + rect.top,
   };
 }
 
