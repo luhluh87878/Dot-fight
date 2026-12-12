@@ -1,0 +1,16 @@
+{
+  "name": "dot-rts",
+  "version": "1.0.0",
+  "description": "Minimalist geometric real-time strategy game with authoritative event simulation",
+  "type": "module",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node server/index.js",
+    "test": "node --test tests/*.test.js",
+    "build:static": "node scripts/build-static.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

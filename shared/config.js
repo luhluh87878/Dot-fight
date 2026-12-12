@@ -1,0 +1,206 @@
+// Authoritative game configuration and visual/geometric constants.
+// Shared between the Node.js server, unit tests, and browser client.
+
+export const GAME_CONFIG = {
+  TICK_RATE: 60,
+  SNAPSHOT_RATE: 15,
+  MAX_LEVEL: 5,
+
+  // Soldier unit parameters
+  SOLDIER_RADIUS: 4.5,
+  SOLDIER_SPEED: 55, // world units per second
+  SOLDIER_DAMAGE: 1,
+  SOLDIER_REPAIR: 1,
+  SOLDIER_UPGRADE: 1,
+  AUTO_ATTACK_RANGE: 48, // surface-to-surface detection range while IDLE
+  SQUARE_FORMATION_SPACING: 13.5,
+
+  // Tower & Card constants
+  CARD_INTERVAL: 60, // 60s interval cards
+  CAPTURE_REWARD_COOLDOWN: 10, // per-base cooldown (seconds) to prevent 0-HP ping-pong infinite spawns
+  BURST_SPEED_DURATION: 10,
+  BURST_SPEED_MULTIPLIER: 4,
+  PERMANENT_SPEED_MULTIPLIER: 2,
+  BASE_HP_BOOST_MULTIPLIER: 1.2,
+  BASE_PROD_BOOST_MULTIPLIER: 0.95,
+
+  TOWER_ORBIT_SPEED: 1.9, // radians/sec along base perimeter
+  GUN_TOWER_DETECT_MULT: 3.5,
+  GUN_TOWER_ATTACK_MULT: 1.35,
+  GUN_TOWER_INTERVAL: 0.5,
+  GUN_BULLET_SPEED: 380,
+  GUN_BULLET_RADIUS: 3.2,
+  SHOCKWAVE_RADIUS_MULT: 2.5,
+  SHOCKWAVE_INTERVAL: 1.0,
+  FIRE_TOWER_DETECT_MULT: 2.5,
+  FIRE_TOWER_FLAME_MULT: 3.6,
+  FIRE_TOWER_BURN_DURATION: 2.5,
+  FIRE_TOWER_COOLDOWN: 0.5,
+  FIRE_TOWER_CONE_ANGLE: (Math.PI * 2) / 8, // 1/8 circle = 45 degrees
+  SLOW_TOWER_RADIUS_MULT: 3.5,
+  SLOW_TOWER_SPEED_MULT: 0.7,
+
+  // Concentric ring spacing around a base's completed level radius.
+  // Because base radius grows with level, the innermost ring (baseRadius + FIRST_RING_OFFSET)
+  // naturally grows larger in circumference and radius at higher levels.
+  FIRST_RING_OFFSET: 15,
+  RING_SPACING: 12,
+  OUTER_RING_OFFSET: 13,
+
+  // Stepped concentric ring counts by level:
+  // Lv 1 -> 1 ring
+  // Lv 2, Lv 3 -> 2 rings (with larger inner ring at Lv 3)
+  // Lv 4, Lv 5 -> 3 rings (with larger inner ring at Lv 5)
+  LEVELS: {
+    1: {
+      radius: 17,
+      maxHp: 8,
+      upgradeCost: 10,
+      prodInterval: 1.75,
+      rings: [13], // 1 ring, capacity = 13 (innermost r = 32)
+    },
+    2: {
+      radius: 23,
+      maxHp: 16,
+      upgradeCost: 16,
+      prodInterval: 1.45,
+      rings: [15, 20], // 2 rings, capacity = 35 (innermost r = 38)
+    },
+    3: {
+      radius: 29,
+      maxHp: 25,
+      upgradeCost: 23,
+      prodInterval: 1.22,
+      rings: [18, 24], // 2 rings, capacity = 42 (innermost r = 44)
+    },
+    4: {
+      radius: 35,
+      maxHp: 36,
+      upgradeCost: 32,
+      prodInterval: 1.02,
+      rings: [21, 27, 33], // 3 rings, capacity = 81 (innermost r = 50)
+    },
+    5: {
+      radius: 41,
+      maxHp: 50,
+      upgradeCost: 0, // Global ceiling
+      prodInterval: 0.85,
+      rings: [24, 30, 36], // 3 rings, capacity = 90 (innermost r = 56)
+    },
+  },
+
+  NEUTRAL_COLOR: '#8E939E',
+};
+
+// Precompute normal concentric ring capacity per level
+for (const lv of Object.keys(GAME_CONFIG.LEVELS)) {
+  const spec = GAME_CONFIG.LEVELS[lv];
+  spec.capacity = spec.rings.reduce((sum, count) => sum + count, 0);
+}
+
+// C_faction = B * K(P), where K(P) exceeds a single max-level base's normal capacity (90)
+// so players can hold full garrisons while still fielding expeditionary forces.
+export function getFactionCapMultiplier(playerCount) {
+  if (playerCount <= 3) return 100;
+  if (playerCount <= 6) return 96;
+  if (playerCount <= 12) return 93;
+  return 91;
+}
+
+// Spreadsheet column naming: 0 -> A, 25 -> Z, 26 -> AA, 27 -> AB, ...
+export function indexToFactionCode(index) {
+  let n = index;
+  let code = '';
+  while (n >= 0) {
+    code = String.fromCharCode(65 + (n % 26)) + code;
+    n = Math.floor(n / 26) - 1;
+  }
+  return code;
+}
+
+// High-contrast curated color palette for distinct visibility against warm matte canvas.
+// Strictly avoids neutral slate gray (#8E939E).
+const CURATED_FACTION_COLORS = [
+  '#D93829', // A - Vermilion Red
+  '#1F6FEB', // B - Cobalt Blue
+  '#1A8F5B', // C - Emerald Green
+  '#D97706', // D - Amber Ochre
+  '#0D9488', // E - Deep Teal
+  '#C02678', // F - Crimson Magenta
+  '#5B46D9', // G - Ultramarine Indigo
+  '#659A16', // H - Olive Chartreuse
+  '#B45309', // I - Burnt Sienna
+  '#0284C7', // J - Cerulean
+  '#E11D48', // K - Carmine Rose
+  '#2F5233', // L - Forest Pine
+  '#9333EA', // M - Vivid Plum
+  '#EA580C', // N - Tangerine
+  '#1D4ED8', // O - Royal Navy
+  '#15803D', // P - Kelly Green
+  '#A21CAF', // Q - Fuchsia Berry
+  '#CA8A04', // R - Goldenrod
+  '#0F766E', // S - Petrol Cyan
+  '#991B1B', // T - Oxblood
+  '#4338CA', // U - Deep Iris
+  '#3F6212', // V - Moss Green
+  '#BE185D', // W - Ruby
+  '#0369A1', // X - Ocean Blue
+  '#C2410C', // Y - Rust Copper
+  '#6D28D9', // Z - Amethyst
+];
+
+function hslToHex(h, s, l) {
+  const sNorm = s / 100;
+  const lNorm = l / 100;
+  const k = (n) => (n + h / 30) % 12;
+  const a = sNorm * Math.min(lNorm, 1 - lNorm);
+  const f = (n) =>
+    lNorm - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
+  const toHex = (x) =>
+    Math.round(255 * x)
+      .toString(16)
+      .padStart(2, '0');
+  return `#${toHex(f(0))}${toHex(f(8))}${toHex(f(4))}`.toUpperCase();
+}
+
+export function getFactionColor(index) {
+  if (index < CURATED_FACTION_COLORS.length) {
+    return CURATED_FACTION_COLORS[index];
+  }
+  const extraIdx = index - CURATED_FACTION_COLORS.length;
+  const hue = (extraIdx * 137.508 + 23) % 360;
+  const sat = extraIdx % 2 === 0 ? 78 : 68;
+  const light = extraIdx % 3 === 0 ? 42 : extraIdx % 3 === 1 ? 50 : 35;
+  return hslToHex(hue, sat, light);
+}
+
+// Effective visual & collision radius of a base (grows smoothly between level L and L+1 during upgrade)
+export function getBaseEffectiveRadius(base) {
+  const lvSpec = GAME_CONFIG.LEVELS[base.level];
+  const baseMaxLv = base.maxLevel ?? GAME_CONFIG.MAX_LEVEL;
+  if (
+    base.level >= baseMaxLv ||
+    base.level >= GAME_CONFIG.MAX_LEVEL ||
+    !base.upgradeProgress ||
+    lvSpec.upgradeCost <= 0
+  ) {
+    return lvSpec.radius;
+  }
+  const nextRadius = GAME_CONFIG.LEVELS[base.level + 1].radius;
+  const ratio = Math.min(1, Math.max(0, base.upgradeProgress / lvSpec.upgradeCost));
+  return lvSpec.radius + ratio * (nextRadius - lvSpec.radius);
+}
+
+export function getNormalRingRadius(level, ringIdx) {
+  const baseRadius = GAME_CONFIG.LEVELS[level].radius;
+  return baseRadius + GAME_CONFIG.FIRST_RING_OFFSET + ringIdx * GAME_CONFIG.RING_SPACING;
+}
+
+export function getMaxNormalRingRadius(level) {
+  const rings = GAME_CONFIG.LEVELS[level].rings;
+  return getNormalRingRadius(level, rings.length - 1);
+}
+
+export function getOuterRingRadius(level) {
+  return getMaxNormalRingRadius(level) + GAME_CONFIG.OUTER_RING_OFFSET;
+}

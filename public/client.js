@@ -1,0 +1,2293 @@
+import { AIController } from '/shared/ai.js';
+import { CARD_BY_ID, DRAFT_PICK_COUNT } from '/shared/cards.js';
+import { GAME_CONFIG, getFactionColor, indexToFactionCode } from '/shared/config.js';
+import { GameEngine } from '/shared/engine.js';
+
+// Configurable backend origin for decoupled frontend/backend deployments
+const API_BASE = window.DOT_RTS_API_BASE || '';
+
+// ---------------------------------------------------------------------------
+// DOM Elements
+// ---------------------------------------------------------------------------
+const canvas = document.getElementById('battlefield-canvas');
+const ctx = canvas.getContext('2d');
+const minimapCanvas = document.getElementById('minimap-canvas');
+const minimapCtx = minimapCanvas.getContext('2d');
+
+const menuOverlay = document.getElementById('menu-overlay');
+const menuSetupView = document.getElementById('menu-setup-view');
+const lobbyWaitingView = document.getElementById('lobby-waiting-view');
+const hudLayer = document.getElementById('hud-layer');
+const sandboxBar = document.getElementById('sandbox-bar');
+const draftOverlay = document.getElementById('draft-overlay');
+
+const modalBackdrop = document.getElementById('modal-backdrop');
+const modalTitle = document.getElementById('modal-title');
+const modalDesc = document.getElementById('modal-desc');
+const modalActions = document.getElementById('modal-actions');
+const toastEl = document.getElementById('toast-msg');
+
+const savedBanner = document.getElementById('saved-reconnect-banner');
+const savedRoomLabel = document.getElementById('saved-room-label');
+const savedFactionLabel = document.getElementById('saved-faction-label');
+
+// ---------------------------------------------------------------------------
+// Client State
+// ---------------------------------------------------------------------------
+const STORAGE_KEY = 'dot_rts_active_session_v1';
+
+const state = {
+  ws: null,
+  connected: false,
+  selectedTab: 'SINGLE_AI',
+
+  roomId: null,
+  mode: 'SINGLE_AI',
+  myFactionId: 'A',
+  reconnectToken: null,
+  sandboxTokens: {}, // factionId -> token (SANDBOX only)
+
+  snapshot: null,
+  factionMap: new Map(), // factionId -> faction object
+  // Smooth visual interpolation map: soldierId -> { x, y, tx, ty, factionId, stateCode }
+  renderSoldiers: new Map(),
+  draftSelection: new Set(),
+
+  // Selection & Gesture state
+  selectedIds: new Set(),
+  panToolActive: false, // Toggleable 1-finger pan mode for touch convenience
+  spacePressed: false,
+  keysPressed: new Set(),
+
+  pointer: {
+    active: false,
+    mode: null, // 'SELECT' | 'PAN'
+    pointerId: null,
+    button: 0,
+    startScreenX: 0,
+    startScreenY: 0,
+    currScreenX: 0,
+    currScreenY: 0,
+    startWorldX: 0,
+    startWorldY: 0,
+    currWorldX: 0,
+    currWorldY: 0,
+    isDragging: false,
+  },
+
+  // Multi-touch pinch/pan tracking
+  activeTouches: new Map(), // pointerId -> { x, y }
+  pinchPrevDist: null,
+  pinchPrevMid: null,
+
+  // Camera transform: screen = (world - cam) * zoom + screenCenter
+  camera: {
+    x: 600,
+    y: 450,
+    zoom: 1,
+    minZoom: 0.22,
+    maxZoom: 2.8,
+    initialized: false,
+  },
+
+  // Subtle transient dispatch command feedback rings & tower shockwave visuals
+  orderPulses: [], // Array of { x, y, radius, maxRadius, color, alpha }
+  shockwaveVisuals: [], // Array of { x, y, radius, maxRadius, color, alpha }
+  modalDismissedForGameOver: false,
+};
+
+// ---------------------------------------------------------------------------
+// Toast & Modal Helpers
+// ---------------------------------------------------------------------------
+let toastTimeout = null;
+function showToast(text, duration = 2600) {
+  toastEl.textContent = text;
+  toastEl.classList.remove('hidden');
+  if (toastTimeout) clearTimeout(toastTimeout);
+  toastTimeout = setTimeout(() => {
+    toastEl.classList.add('hidden');
+  }, duration);
+}
+
+function formatMatchTime(totalSeconds) {
+  const sec = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  const mins = Math.floor(sec / 60);
+  const rem = sec % 60;
+  return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
+function showModal({ title, description, resultsHtml = '', wide = false, buttons }) {
+  const modalCard = modalBackdrop.querySelector('.modal-card');
+  const resultsWrap = document.getElementById('modal-results-wrap');
+  modalTitle.textContent = title;
+  modalDesc.textContent = description;
+  if (modalCard) {
+    modalCard.classList.toggle('modal-card-wide', Boolean(wide));
+  }
+  if (resultsWrap) {
+    if (resultsHtml) {
+      resultsWrap.innerHTML = resultsHtml;
+      resultsWrap.classList.remove('hidden');
+    } else {
+      resultsWrap.innerHTML = '';
+      resultsWrap.classList.add('hidden');
+    }
+  }
+  modalActions.innerHTML = '';
+  for (const b of buttons) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `btn ${b.primary ? 'btn-primary' : 'btn-secondary'}`;
+    btn.textContent = b.label;
+    btn.addEventListener('click', b.onClick);
+    modalActions.appendChild(btn);
+  }
+  modalBackdrop.classList.remove('hidden');
+}
+
+function hideModal() {
+  const modalCard = modalBackdrop.querySelector('.modal-card');
+  const resultsWrap = document.getElementById('modal-results-wrap');
+  if (modalCard) modalCard.classList.remove('modal-card-wide');
+  if (resultsWrap) {
+    resultsWrap.innerHTML = '';
+    resultsWrap.classList.add('hidden');
+  }
+  modalBackdrop.classList.add('hidden');
+  if (state.snapshot) {
+    updateHud();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Session Persistence (Reconnect Support - Rule D3)
+// ---------------------------------------------------------------------------
+function saveSession(roomId, factionId, reconnectToken, mode) {
+  if (!roomId || !factionId || !reconnectToken || mode !== 'MULTIPLAYER') return;
+  try {
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ roomId, factionId, reconnectToken, mode, ts: Date.now() })
+    );
+  } catch {
+    // ignore storage errors
+  }
+  refreshSavedBanner();
+}
+
+function loadSavedSession() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed.roomId || !parsed.factionId || !parsed.reconnectToken) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function clearSavedSession() {
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+  refreshSavedBanner();
+}
+
+function refreshSavedBanner() {
+  const saved = loadSavedSession();
+  if (saved) {
+    savedRoomLabel.textContent = saved.roomId;
+    savedFactionLabel.textContent = saved.factionId;
+    savedBanner.classList.remove('hidden');
+  } else {
+    savedBanner.classList.add('hidden');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Local Authoritative Host (Zero-latency 60Hz engine for SINGLE_AI & SANDBOX)
+// & Remote SSE + HTTP RPC Transport (Dedicated to MULTIPLAYER rooms)
+// ---------------------------------------------------------------------------
+const localHost = {
+  active: false,
+  roomId: null,
+  mode: null,
+  tokens: {},
+  engine: null,
+  ai: null,
+  simTimer: null,
+  snapTimer: null,
+
+  stop() {
+    this.active = false;
+    this.roomId = null;
+    this.mode = null;
+    this.tokens = {};
+    this.engine = null;
+    this.ai = null;
+    if (this.simTimer) {
+      clearInterval(this.simTimer);
+      this.simTimer = null;
+    }
+    if (this.snapTimer) {
+      clearInterval(this.snapTimer);
+      this.snapTimer = null;
+    }
+  },
+
+  start({ mode, maxPlayers, sandboxAi }) {
+    this.stop();
+    const count = Math.max(2, Math.min(40, Number(maxPlayers) || 4));
+    this.active = true;
+    this.mode = mode;
+    this.roomId = `LOCAL_${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    this.tokens = {};
+
+    const players = [];
+    for (let i = 0; i < count; i++) {
+      const id = indexToFactionCode(i);
+      const token = `loc_${id}_${Math.random().toString(36).slice(2, 10)}`;
+      this.tokens[id] = token;
+      players.push({
+        id,
+        color: getFactionColor(i),
+        isAI: mode === 'SINGLE_AI' ? i > 0 : Boolean(sandboxAi) && i > 0,
+        online: true,
+        reconnectToken: token,
+      });
+    }
+
+    this.engine = new GameEngine({
+      players,
+      enableCards: true,
+    });
+    this.ai = new AIController(this.engine);
+
+    // Expose authoritative engine & internal eventLog solely on window for developer debugging (Rule D4)
+    window.__dotRtsDebugEngine = this.engine;
+
+    handleServerMessage({
+      type: 'MATCH_STARTED',
+      roomId: this.roomId,
+      mode: this.mode,
+      factionId: 'A',
+      reconnectToken: this.tokens['A'],
+      sandboxTokens: mode === 'SANDBOX' ? { ...this.tokens } : undefined,
+      snapshot: this.engine.getSnapshot(),
+    });
+
+    const dt = 1 / GAME_CONFIG.TICK_RATE;
+    this.simTimer = setInterval(() => {
+      if (!this.engine || this.engine.gameOver) {
+        if (this.engine?.gameOver) {
+          handleServerMessage({
+            type: 'SNAPSHOT',
+            snapshot: this.engine.getSnapshot(),
+          });
+          if (this.simTimer) {
+            clearInterval(this.simTimer);
+            this.simTimer = null;
+          }
+          if (this.snapTimer) {
+            clearInterval(this.snapTimer);
+            this.snapTimer = null;
+          }
+        }
+        return;
+      }
+      if (this.engine.phase === 'PLAYING') {
+        this.ai.update(dt);
+        this.engine.step(dt);
+      }
+    }, Math.round(1000 / GAME_CONFIG.TICK_RATE));
+
+    this.snapTimer = setInterval(() => {
+      if (!this.engine) return;
+      handleServerMessage({
+        type: 'SNAPSHOT',
+        snapshot: this.engine.getSnapshot(),
+      });
+    }, Math.round(1000 / 30));
+  },
+
+  handleMessage(msg) {
+    if (!this.engine) return;
+    switch (msg.type) {
+      case 'SUBMIT_CARD_DRAFT': {
+        const acting = this.mode === 'SANDBOX' && msg.factionId ? msg.factionId : 'A';
+        this.engine.submitCardDraft(acting, msg.cardIds);
+        handleServerMessage({ type: 'SNAPSHOT', snapshot: this.engine.getSnapshot() });
+        break;
+      }
+      case 'SANDBOX_AUTO_DRAFT': {
+        for (const f of this.engine.factions.values()) {
+          if (!f.draftReady) this.engine.autoPickDraftForFaction(f.id);
+        }
+        handleServerMessage({ type: 'SNAPSHOT', snapshot: this.engine.getSnapshot() });
+        break;
+      }
+      case 'ISSUE_COMMAND': {
+        const acting = this.mode === 'SANDBOX' && msg.factionId ? msg.factionId : 'A';
+        this.engine.issueCommand(acting, msg.soldierIds, msg.target);
+        break;
+      }
+      case 'SIMULATE_DISCONNECT': {
+        const target = this.mode === 'SANDBOX' && msg.factionId ? msg.factionId : 'A';
+        this.engine.setFactionOffline(target);
+        if (this.mode !== 'SANDBOX') {
+          handleServerMessage({
+            type: 'DISCONNECTED_SIMULATED',
+            roomId: this.roomId,
+            factionId: target,
+          });
+        }
+        handleServerMessage({ type: 'SNAPSHOT', snapshot: this.engine.getSnapshot() });
+        break;
+      }
+      case 'RECONNECT_ROOM': {
+        const fId = String(msg.factionId || '').toUpperCase();
+        const res = this.engine.reconnectFaction(fId, msg.reconnectToken);
+        if (!res.ok) {
+          if (res.reason === 'ELIMINATED') {
+            this.stop();
+            handleServerMessage({
+              type: 'ELIMINATED_OFFLINE',
+              factionId: fId,
+              message: `你的陣營（${fId}）在離線期間已失去所有據點並被淘汰。`,
+            });
+          } else {
+            handleServerMessage({
+              type: 'RECONNECT_FAILED',
+              reason: res.reason,
+              message: '重連驗證失敗：只有該勢力本人能解除離線凍結。',
+            });
+          }
+          return;
+        }
+        handleServerMessage({
+          type: 'RECONNECT_SUCCESS',
+          roomId: this.roomId,
+          mode: this.mode,
+          factionId: fId,
+          reconnectToken: msg.reconnectToken,
+          snapshot: this.engine.getSnapshot(),
+        });
+        break;
+      }
+      case 'SANDBOX_RECONNECT': {
+        const res = this.engine.reconnectFaction(msg.factionId, msg.reconnectToken);
+        if (!res.ok && res.reason === 'ELIMINATED') {
+          handleServerMessage({
+            type: 'SANDBOX_NOTICE',
+            message: `陣營 ${msg.factionId} 已在離線期間被淘汰，無法恢復。`,
+          });
+        }
+        handleServerMessage({ type: 'SNAPSHOT', snapshot: this.engine.getSnapshot() });
+        break;
+      }
+      case 'SANDBOX_TOGGLE_AI': {
+        const f = this.engine.factions.get(msg.factionId);
+        if (f && !f.eliminated) {
+          f.isAI = !f.isAI;
+          handleServerMessage({ type: 'SNAPSHOT', snapshot: this.engine.getSnapshot() });
+        }
+        break;
+      }
+      case 'LEAVE_ROOM': {
+        this.stop();
+        break;
+      }
+      default:
+        break;
+    }
+  },
+};
+
+const CLIENT_ID =
+  typeof crypto !== 'undefined' && crypto.randomUUID
+    ? crypto.randomUUID()
+    : `cid_${Math.random().toString(36).slice(2)}_${Date.now().toString(36)}`;
+
+let eventSource = null;
+
+function ensureStreamConnected() {
+  if (eventSource && eventSource.readyState !== EventSource.CLOSED) {
+    return;
+  }
+
+  const es = new EventSource(`${API_BASE}/api/stream?clientId=${encodeURIComponent(CLIENT_ID)}`);
+  eventSource = es;
+
+  es.addEventListener('open', () => {
+    state.connected = true;
+  });
+
+  es.addEventListener('message', (ev) => {
+    let msg;
+    try {
+      msg = JSON.parse(ev.data);
+    } catch {
+      return;
+    }
+    handleServerMessage(msg);
+  });
+
+  es.addEventListener('error', () => {
+    state.connected = false;
+  });
+}
+
+function closeRemoteStream() {
+  if (eventSource) {
+    eventSource.close();
+    eventSource = null;
+  }
+  state.connected = false;
+}
+
+async function sendWs(payload) {
+  if (
+    payload.type === 'CREATE_ROOM' &&
+    (payload.mode === 'SINGLE_AI' || payload.mode === 'SANDBOX')
+  ) {
+    closeRemoteStream();
+    localHost.start(payload);
+    return;
+  }
+
+  if (
+    localHost.active &&
+    (payload.type !== 'RECONNECT_ROOM' || payload.roomId === localHost.roomId) &&
+    payload.type !== 'JOIN_ROOM' &&
+    payload.type !== 'CREATE_ROOM'
+  ) {
+    localHost.handleMessage(payload);
+    return;
+  }
+
+  if (payload.type === 'CREATE_ROOM' || payload.type === 'JOIN_ROOM') {
+    localHost.stop();
+  }
+
+  ensureStreamConnected();
+  try {
+    const token = localStorage.getItem(AUTH_STORAGE_KEY) || '';
+    const enrichedPayload = token ? { ...payload, sessionToken: token } : payload;
+    const res = await fetch(`${API_BASE}/api/rpc`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientId: CLIENT_ID, payload: enrichedPayload }),
+    });
+    if (!res.ok) {
+      showToast('伺服器請求失敗，請稍後再試');
+    }
+  } catch {
+    showToast('網路連線異常，正在嘗試重新連接伺服器');
+  }
+}
+
+const AUTH_STORAGE_KEY = 'dot_rts_google_session_v1';
+let currentAuthUser = null;
+
+function renderAuthWidget() {
+  const pill = document.getElementById('auth-user-pill');
+  const nameEl = document.getElementById('auth-user-name');
+  const avatarEl = document.getElementById('auth-user-avatar');
+  const gsiBtn = document.getElementById('google-signin-btn');
+  const devBtn = document.getElementById('btn-dev-google-login');
+  if (!pill) return;
+
+  if (currentAuthUser) {
+    pill.classList.remove('hidden');
+    nameEl.textContent = currentAuthUser.name || currentAuthUser.email || 'Google 玩家';
+    if (currentAuthUser.picture) {
+      avatarEl.src = currentAuthUser.picture;
+      avatarEl.classList.remove('hidden');
+    } else {
+      avatarEl.classList.add('hidden');
+    }
+    gsiBtn.classList.add('hidden');
+    devBtn.classList.add('hidden');
+  } else {
+    pill.classList.add('hidden');
+  }
+}
+
+function handleActiveMatchRecovery(activeMatch) {
+  if (!activeMatch) return;
+  if (activeMatch.eliminated) {
+    clearSavedSession();
+    showModal({
+      title: '已淘汰',
+      description: `你的陣營（${activeMatch.factionId}）在離線期間已失去所有據點並被淘汰。`,
+      buttons: [{ label: '返回主選單', primary: true, onClick: () => hideModal() }],
+    });
+    return;
+  }
+
+  // Automatically grab back the active online match & unfreeze the player's faction!
+  if (activeMatch.roomId && activeMatch.factionId && activeMatch.reconnectToken) {
+    showToast(`偵測到進行中對局（房間 ${activeMatch.roomId}），正在自動接回…`);
+    attemptReconnect(activeMatch.roomId, activeMatch.factionId, activeMatch.reconnectToken);
+  }
+}
+
+async function loginWithGoogleToken(bodyPayload) {
+  try {
+    const res = await fetch(`${API_BASE}/api/auth/google`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(bodyPayload),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      showToast(data.error || 'Google 登入失敗');
+      return;
+    }
+    localStorage.setItem(AUTH_STORAGE_KEY, data.sessionToken);
+    currentAuthUser = data.user;
+    renderAuthWidget();
+    showToast(`歡迎回來，${currentAuthUser.name}`);
+    handleActiveMatchRecovery(data.activeMatch);
+  } catch {
+    showToast('無法連接驗證伺服器');
+  }
+}
+
+async function initGoogleAuth() {
+  renderAuthWidget();
+  const savedToken = localStorage.getItem(AUTH_STORAGE_KEY);
+  if (savedToken) {
+    try {
+      const meRes = await fetch(`${API_BASE}/api/auth/me`, {
+        headers: { Authorization: `Bearer ${savedToken}` },
+      });
+      if (meRes.ok) {
+        const meData = await meRes.json();
+        if (meData.ok) {
+          currentAuthUser = meData.user;
+          renderAuthWidget();
+          handleActiveMatchRecovery(meData.activeMatch);
+        }
+      } else {
+        localStorage.removeItem(AUTH_STORAGE_KEY);
+      }
+    } catch {
+      // Static-only environment without backend
+    }
+  }
+
+  try {
+    const cfgRes = await fetch(`${API_BASE}/api/auth/config`);
+    if (!cfgRes.ok) return;
+    const cfg = await cfgRes.json();
+    if (currentAuthUser) return;
+
+    const gsiContainer = document.getElementById('google-signin-btn');
+    const devBtn = document.getElementById('btn-dev-google-login');
+    if (cfg.googleClientId && window.google?.accounts?.id) {
+      gsiContainer.classList.remove('hidden');
+      window.google.accounts.id.initialize({
+        client_id: cfg.googleClientId,
+        callback: (response) => {
+          if (response?.credential) {
+            loginWithGoogleToken({ idToken: response.credential });
+          }
+        },
+      });
+      window.google.accounts.id.renderButton(gsiContainer, {
+        theme: 'outline',
+        size: 'medium',
+        text: 'signin_with',
+      });
+    } else if (cfg.devLoginEnabled) {
+      devBtn.classList.remove('hidden');
+    }
+  } catch {
+    // ignore in offline static mode
+  }
+}
+
+document.getElementById('btn-dev-google-login')?.addEventListener('click', () => {
+  loginWithGoogleToken({ devEmail: 'player@gmail.com', devName: 'Google 玩家' });
+});
+
+document.getElementById('btn-auth-logout')?.addEventListener('click', () => {
+  localStorage.removeItem(AUTH_STORAGE_KEY);
+  currentAuthUser = null;
+  renderAuthWidget();
+  showToast('已登出 Google 帳號');
+  initGoogleAuth();
+});
+
+window.addEventListener('pagehide', () => {
+  closeRemoteStream();
+});
+
+function handleServerMessage(msg) {
+  switch (msg.type) {
+    case 'ROOM_JOINED': {
+      state.roomId = msg.roomId;
+      state.myFactionId = msg.factionId;
+      state.reconnectToken = msg.reconnectToken;
+      state.mode = msg.lobby.mode;
+      saveSession(msg.roomId, msg.factionId, msg.reconnectToken, state.mode);
+      renderLobby(msg.lobby);
+      menuSetupView.classList.add('hidden');
+      lobbyWaitingView.classList.remove('hidden');
+      break;
+    }
+
+    case 'LOBBY_UPDATED': {
+      renderLobby(msg.lobby);
+      break;
+    }
+
+    case 'MATCH_STARTED':
+    case 'RECONNECT_SUCCESS': {
+      state.roomId = msg.roomId;
+      state.mode = msg.mode;
+      state.myFactionId = msg.factionId;
+      state.reconnectToken = msg.reconnectToken || state.reconnectToken;
+      state.sandboxTokens = msg.sandboxTokens || {};
+      state.selectedIds.clear();
+      state.renderSoldiers.clear();
+      state.camera.initialized = false;
+      state.modalDismissedForGameOver = false;
+
+      if (state.mode !== 'SANDBOX') {
+        saveSession(state.roomId, state.myFactionId, state.reconnectToken, state.mode);
+      }
+
+      hideModal();
+      menuOverlay.classList.add('hidden');
+      hudLayer.classList.remove('hidden');
+      if (state.mode === 'SANDBOX') {
+        sandboxBar.classList.remove('hidden');
+        document.getElementById('btn-copy-reconnect').classList.add('hidden');
+        document.getElementById('btn-sim-disconnect').classList.add('hidden');
+      } else {
+        sandboxBar.classList.add('hidden');
+        document.getElementById('btn-copy-reconnect').classList.remove('hidden');
+        document.getElementById('btn-sim-disconnect').classList.remove('hidden');
+      }
+
+      ingestSnapshot(msg.snapshot, true);
+      if (msg.type === 'RECONNECT_SUCCESS') {
+        showToast(`已成功解除陣營 ${state.myFactionId} 的凍結狀態，請重新選取士兵下達指令`);
+      }
+      break;
+    }
+
+    case 'SNAPSHOT': {
+      ingestSnapshot(msg.snapshot, false);
+      break;
+    }
+
+    case 'DISCONNECTED_SIMULATED': {
+      // Player triggered simulated disconnect to test freeze & reconnect flow
+      showModal({
+        title: `陣營 ${msg.factionId} 已進入離線凍結`,
+        description:
+          '你的據點已停止生產、士兵已停止移動與自動攻擊，但仍可能遭受其他陣營攻擊。點擊下方按鈕以本人憑證重新連線解除凍結。',
+        buttons: [
+          {
+            label: '本人重新連線（解除凍結）',
+            primary: true,
+            onClick: () => {
+              hideModal();
+              attemptReconnect(msg.roomId, msg.factionId, state.reconnectToken);
+            },
+          },
+          {
+            label: '返回主選單',
+            primary: false,
+            onClick: () => {
+              hideModal();
+              returnToMainMenu(false);
+            },
+          },
+        ],
+      });
+      break;
+    }
+
+    case 'ELIMINATED_OFFLINE': {
+      // Rule D3: Eliminated while offline -> show notice and return directly to main menu (NO spectator view)
+      clearSavedSession();
+      returnToMainMenu(false);
+      showModal({
+        title: '已淘汰',
+        description: msg.message || '你的陣營在離線期間已失去所有據點並被淘汰。',
+        buttons: [
+          {
+            label: '返回主選單',
+            primary: true,
+            onClick: () => hideModal(),
+          },
+        ],
+      });
+      break;
+    }
+
+    case 'RECONNECT_FAILED': {
+      if (msg.reason === 'NOT_FOUND') {
+        clearSavedSession();
+      }
+      showToast(msg.message || '重新連線失敗');
+      break;
+    }
+
+    case 'SANDBOX_NOTICE':
+    case 'ERROR': {
+      showToast(msg.message || '發生錯誤');
+      break;
+    }
+
+    case 'REPLACED_BY_RECONNECT': {
+      returnToMainMenu(false);
+      showToast('此陣營已在另一個視窗重新連線');
+      break;
+    }
+
+    default:
+      break;
+  }
+}
+
+function attemptReconnect(roomId, factionId, reconnectToken) {
+  sendWs({
+    type: 'RECONNECT_ROOM',
+    roomId,
+    factionId,
+    reconnectToken,
+  });
+}
+
+function returnToMainMenu(notifyServer = true) {
+  if (localHost.active) {
+    localHost.stop();
+  } else if (notifyServer && state.roomId) {
+    sendWs({ type: 'LEAVE_ROOM' }).finally(() => closeRemoteStream());
+  } else {
+    closeRemoteStream();
+  }
+  state.roomId = null;
+  state.snapshot = null;
+  state.modalDismissedForGameOver = false;
+  state.selectedIds.clear();
+  state.renderSoldiers.clear();
+  state.draftSelection.clear();
+  state.shockwaveVisuals = [];
+  hideEnemyCardsPopover();
+  document.getElementById('gameover-banner')?.classList.add('hidden');
+  draftOverlay.classList.add('hidden');
+  hudLayer.classList.add('hidden');
+  menuOverlay.classList.remove('hidden');
+  menuSetupView.classList.remove('hidden');
+  lobbyWaitingView.classList.add('hidden');
+  refreshSavedBanner();
+}
+
+// ---------------------------------------------------------------------------
+// Snapshot Ingestion & HUD Updates
+// ---------------------------------------------------------------------------
+function ingestSnapshot(snap, snapPositionsImmediately = false) {
+  state.snapshot = snap;
+
+  state.factionMap.clear();
+  for (const f of snap.factions) {
+    state.factionMap.set(f.id, f);
+  }
+
+  if (!state.camera.initialized) {
+    fitMapToScreen();
+    state.camera.initialized = true;
+  }
+
+  // Queue shockwave visual ripples emitted by towers
+  if (Array.isArray(snap.shockwavePulses)) {
+    for (const p of snap.shockwavePulses) {
+      const f = state.factionMap.get(p.factionId);
+      state.shockwaveVisuals.push({
+        x: p.x,
+        y: p.y,
+        radius: 6,
+        maxRadius: p.radius,
+        color: f ? f.color : '#1B1D21',
+        alpha: 0.65,
+      });
+    }
+  }
+
+  // Reconcile smooth soldier interpolation state
+  const liveIds = new Set();
+  for (const tuple of snap.soldiers) {
+    const [id, factionId, x, y, stateCode] = tuple;
+    liveIds.add(id);
+    const existing = state.renderSoldiers.get(id);
+    if (!existing || snapPositionsImmediately) {
+      state.renderSoldiers.set(id, { x, y, tx: x, ty: y, factionId, stateCode });
+    } else {
+      existing.tx = x;
+      existing.ty = y;
+      existing.factionId = factionId;
+      existing.stateCode = stateCode;
+    }
+  }
+
+  for (const oldId of state.renderSoldiers.keys()) {
+    if (!liveIds.has(oldId)) {
+      state.renderSoldiers.delete(oldId);
+      state.selectedIds.delete(oldId);
+    }
+  }
+
+  // Prune selection if any selected soldier no longer belongs to active faction or got frozen
+  for (const selId of state.selectedIds) {
+    const rs = state.renderSoldiers.get(selId);
+    if (!rs || rs.factionId !== state.myFactionId || rs.stateCode === 3) {
+      state.selectedIds.delete(selId);
+    }
+  }
+
+  // Handle Pre-Battle 8-Choose-3 Card Draft Phase
+  if (snap.phase === 'CARD_DRAFT') {
+    renderDraftOverlay(snap);
+  } else {
+    draftOverlay.classList.add('hidden');
+  }
+
+  updateHud();
+
+  // Check active match elimination / victory modal
+  const myFaction = state.factionMap.get(state.myFactionId);
+  if (snap.gameOver && !state.modalDismissedForGameOver && modalBackdrop.classList.contains('hidden')) {
+    state.modalDismissedForGameOver = true;
+    clearSavedSession();
+    const winner = state.factionMap.get(snap.winnerFactionId);
+    const isMe = snap.winnerFactionId === state.myFactionId && state.mode !== 'SANDBOX';
+    const totalTime = Math.max(1, Number(snap.time) || 1);
+    // Chronological timeline order: earliest eliminated -> ... -> latest eliminated -> winner at end
+    const timelineFactions = [...snap.factions].sort((a, b) => {
+      const aWin = a.id === snap.winnerFactionId || !a.eliminated;
+      const bWin = b.id === snap.winnerFactionId || !b.eliminated;
+      if (aWin !== bWin) return aWin ? 1 : -1;
+      return (a.eliminatedAt ?? 0) - (b.eliminatedAt ?? 0);
+    });
+
+    const markersHtml = timelineFactions
+      .map((f) => {
+        const isWinner = f.id === snap.winnerFactionId || !f.eliminated;
+        const t = isWinner ? totalTime : (f.eliminatedAt ?? 0);
+        const pct = Math.max(2, Math.min(98, (t / totalTime) * 100));
+        const label = isWinner
+          ? `陣營 ${f.id} 勝利 (${formatMatchTime(t)})`
+          : `陣營 ${f.id} 淘汰 (${formatMatchTime(t)})`;
+        return `<span class="timeline-axis-marker ${isWinner ? 'is-winner' : ''}" style="left:${pct.toFixed(1)}%;background:${f.color}" title="${label}"></span>`;
+      })
+      .join('');
+
+    const itemsHtml = timelineFactions
+      .map((f) => {
+        const isWinner = f.id === snap.winnerFactionId || !f.eliminated;
+        const eventTime = isWinner
+          ? formatMatchTime(snap.time || 0)
+          : f.eliminatedAt !== null && f.eliminatedAt !== undefined
+            ? formatMatchTime(f.eliminatedAt)
+            : '00:00';
+        const statusBadge = isWinner
+          ? '<span class="results-status-badge results-status-win">勝利存活</span>'
+          : '<span class="results-status-badge results-status-dead">已淘汰</span>';
+        const roleTag = f.id === state.myFactionId ? '（你）' : f.isAI ? ' (AI)' : '';
+        const peakBases = f.maxBaseCount ?? f.baseCount ?? 0;
+        return `<div class="timeline-item ${isWinner ? 'is-winner' : ''}">
+          <span class="timeline-item-node" style="background:${f.color}"></span>
+          <div class="timeline-item-left">
+            <span class="timeline-time-tag">${eventTime}</span>
+            <span>陣營 ${f.id}${roleTag}</span>
+            ${statusBadge}
+          </div>
+          <div class="timeline-item-meta">
+            <span>最高據點：<strong>${peakBases}</strong></span>
+          </div>
+        </div>`;
+      })
+      .join('');
+
+    const resultsHtml = `<div class="results-timeline-wrap">
+      <div class="timeline-axis-header">
+        <span>00:00 開局</span>
+        <span>戰鬥時間軸</span>
+        <span>${formatMatchTime(snap.time || 0)} 終局</span>
+      </div>
+      <div class="timeline-axis-track">${markersHtml}</div>
+      <div class="timeline-list">${itemsHtml}</div>
+    </div>`;
+
+    showModal({
+      title: isMe ? `勝利！陣營 ${snap.winnerFactionId} 稱霸戰場` : `對局結算 · 陣營 ${snap.winnerFactionId || '-'} 獲勝`,
+      description: winner
+        ? `場上僅剩最後一個玩家陣營 ${winner.id} · 本場戰鬥時間 ${formatMatchTime(snap.time || 0)}`
+        : `對局已結束 · 本場戰鬥時間 ${formatMatchTime(snap.time || 0)}`,
+      resultsHtml,
+      wide: true,
+      buttons: [
+        {
+          label: '返回主選單',
+          primary: true,
+          onClick: () => {
+            hideModal();
+            returnToMainMenu(true);
+          },
+        },
+        {
+          label: '留在戰場檢視',
+          primary: false,
+          onClick: () => hideModal(),
+        },
+      ],
+    });
+  } else if (
+    !snap.gameOver &&
+    state.mode !== 'SANDBOX' &&
+    myFaction &&
+    myFaction.eliminated &&
+    modalBackdrop.classList.contains('hidden')
+  ) {
+    clearSavedSession();
+    showModal({
+      title: `陣營 ${state.myFactionId} 已淘汰`,
+      description: '你已失去所有據點，剩餘士兵已全部消失。',
+      buttons: [
+        {
+          label: '返回主選單',
+          primary: true,
+          onClick: () => {
+            hideModal();
+            returnToMainMenu(true);
+          },
+        },
+      ],
+    });
+  }
+}
+
+let lastStripSig = '';
+let lastSandboxSig = '';
+let lastDraftSig = '';
+let lastCardsSig = '';
+
+function renderDraftOverlay(snap) {
+  // In SANDBOX mode, automatically focus whichever faction still needs drafting
+  let draftFaction = state.factionMap.get(state.myFactionId);
+  if (state.mode === 'SANDBOX' && draftFaction && draftFaction.draftReady) {
+    const pending = snap.factions.find((f) => !f.draftReady);
+    if (pending) {
+      state.myFactionId = pending.id;
+      draftFaction = pending;
+      state.draftSelection.clear();
+    }
+  }
+  if (!draftFaction) return;
+
+  draftOverlay.classList.remove('hidden');
+
+  const autoAllBtn = document.getElementById('btn-draft-auto-all');
+  autoAllBtn.classList.toggle('hidden', state.mode !== 'SANDBOX');
+
+  document.getElementById('draft-title').textContent = `陣營 ${draftFaction.id} · 開局戰略選卡（8 選 ${DRAFT_PICK_COUNT}）`;
+  document.getElementById('draft-counter-badge').textContent = `已選 ${
+    draftFaction.draftReady ? DRAFT_PICK_COUNT : state.draftSelection.size
+  } / ${DRAFT_PICK_COUNT}`;
+
+  const confirmBtn = document.getElementById('btn-draft-confirm');
+  const statusEl = document.getElementById('draft-status-text');
+  if (draftFaction.draftReady) {
+    const waitingCount = snap.factions.filter((f) => !f.draftReady).length;
+    statusEl.textContent =
+      waitingCount > 0 ? `已鎖定卡牌，等待其他 ${waitingCount} 位玩家選卡中…` : '即將開戰…';
+    confirmBtn.disabled = true;
+  } else {
+    statusEl.textContent =
+      state.draftSelection.size === DRAFT_PICK_COUNT
+        ? '已選滿 3 張，請點擊鎖定開戰'
+        : `還需選擇 ${DRAFT_PICK_COUNT - state.draftSelection.size} 張卡牌`;
+    confirmBtn.disabled = state.draftSelection.size !== DRAFT_PICK_COUNT;
+  }
+
+  const sig = `${draftFaction.id}|${draftFaction.draftReady}|${Array.from(state.draftSelection).sort().join(',')}|${(draftFaction.draftChoices || []).join(',')}`;
+  if (sig === lastDraftSig) return;
+  lastDraftSig = sig;
+
+  const grid = document.getElementById('draft-cards-grid');
+  grid.innerHTML = '';
+  for (const cardId of draftFaction.draftChoices || []) {
+    const card = CARD_BY_ID[cardId];
+    if (!card) continue;
+    const isSel = draftFaction.draftReady
+      ? draftFaction.cards.includes(cardId)
+      : state.draftSelection.has(cardId);
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `draft-card-item${isSel ? ' selected' : ''}`;
+    btn.disabled = draftFaction.draftReady;
+    btn.innerHTML = `
+      <div class="draft-card-top">
+        <span class="draft-card-cat">${card.category}</span>
+        <span class="draft-card-trig">${card.triggerLabel}</span>
+      </div>
+      <div class="draft-card-name">${card.name}</div>
+      <div class="draft-card-desc">${card.desc}</div>
+    `;
+    btn.addEventListener('click', () => {
+      if (draftFaction.draftReady) return;
+      if (state.draftSelection.has(cardId)) {
+        state.draftSelection.delete(cardId);
+      } else if (state.draftSelection.size < DRAFT_PICK_COUNT) {
+        state.draftSelection.add(cardId);
+      } else {
+        showToast(`最多只能選擇 ${DRAFT_PICK_COUNT} 張卡牌`);
+        return;
+      }
+      renderDraftOverlay(state.snapshot);
+    });
+    grid.appendChild(btn);
+  }
+}
+
+document.getElementById('btn-draft-confirm').addEventListener('click', () => {
+  if (state.draftSelection.size !== DRAFT_PICK_COUNT) return;
+  const chosen = Array.from(state.draftSelection);
+  const targetFactionId = state.myFactionId;
+  state.draftSelection.clear();
+  sendWs({
+    type: 'SUBMIT_CARD_DRAFT',
+    factionId: targetFactionId,
+    cardIds: chosen,
+  });
+});
+
+document.getElementById('btn-draft-auto-all').addEventListener('click', () => {
+  state.draftSelection.clear();
+  sendWs({ type: 'SANDBOX_AUTO_DRAFT' });
+});
+
+function updateHud() {
+  const snap = state.snapshot;
+  if (!snap) return;
+
+  const timeEl = document.getElementById('hud-time-text');
+  if (timeEl) {
+    timeEl.textContent = formatMatchTime(snap.time || 0);
+  }
+
+  const goBanner = document.getElementById('gameover-banner');
+  if (goBanner) {
+    if (snap.gameOver && modalBackdrop.classList.contains('hidden')) {
+      const goText = document.getElementById('gameover-banner-text');
+      if (goText) {
+        goText.textContent = `對局已結束 · 陣營 ${snap.winnerFactionId || '-'} 獲勝`;
+      }
+      goBanner.classList.remove('hidden');
+    } else {
+      goBanner.classList.add('hidden');
+    }
+  }
+
+  const myFaction = state.factionMap.get(state.myFactionId);
+  if (myFaction) {
+    document.getElementById('hud-my-dot').style.backgroundColor = myFaction.color;
+    document.getElementById('hud-my-code').textContent = `陣營 ${myFaction.id}`;
+    document.getElementById('hud-pop-text').textContent = `${myFaction.soldierCount} / ${myFaction.populationCap}`;
+    document.getElementById('hud-base-text').textContent = `${myFaction.baseCount}`;
+
+    const cardsCard = document.getElementById('hud-my-cards-card');
+    if (snap.enableCards && myFaction.cards && myFaction.cards.length > 0) {
+      cardsCard.classList.remove('hidden');
+      const cardsSig = `${myFaction.id}|${myFaction.cards.join(',')}`;
+      if (cardsSig !== lastCardsSig) {
+        lastCardsSig = cardsSig;
+        const cardsStrip = document.getElementById('hud-my-cards-strip');
+        cardsStrip.innerHTML = '';
+        for (const cid of myFaction.cards) {
+          const c = CARD_BY_ID[cid];
+          if (!c) continue;
+          const chip = document.createElement('span');
+          chip.className = 'held-card-chip';
+          chip.title = c.desc;
+          chip.textContent = c.name;
+          cardsStrip.appendChild(chip);
+        }
+      }
+    } else {
+      cardsCard.classList.add('hidden');
+    }
+  }
+
+  const selWrap = document.getElementById('hud-selected-wrap');
+  const selCount = state.selectedIds.size;
+  if (selCount > 0) {
+    document.getElementById('hud-selected-count').textContent = String(selCount);
+    selWrap.classList.remove('hidden');
+  } else {
+    selWrap.classList.add('hidden');
+  }
+
+  const stripSig = snap.factions
+    .map((f) => `${f.id}:${f.baseCount}:${f.online ? 1 : 0}:${f.eliminated ? 1 : 0}`)
+    .join('|');
+
+  if (stripSig !== lastStripSig) {
+    lastStripSig = stripSig;
+    const strip = document.getElementById('hud-factions-strip');
+    strip.innerHTML = '';
+    for (const f of snap.factions) {
+      const pill = document.createElement('span');
+      pill.className = `faction-pill${f.eliminated ? ' eliminated' : ''}${!f.online && !f.eliminated ? ' offline' : ''}`;
+      pill.title = f.eliminated
+        ? `陣營 ${f.id}（已淘汰）`
+        : !f.online
+          ? `陣營 ${f.id}（離線凍結中）`
+          : `陣營 ${f.id}`;
+
+      const dot = document.createElement('span');
+      dot.className = 'faction-dot-sm';
+      dot.style.backgroundColor = f.color;
+
+      const txt = document.createElement('span');
+      txt.textContent = `${f.id}:${f.baseCount}${!f.online && !f.eliminated ? '(凍)' : ''}`;
+
+      pill.appendChild(dot);
+      pill.appendChild(txt);
+      strip.appendChild(pill);
+    }
+  }
+
+  if (state.mode === 'SANDBOX') {
+    renderSandboxControls(snap.factions);
+  }
+}
+
+function renderSandboxControls(factions) {
+  const sbSig = `${state.myFactionId}|` + factions
+    .map((f) => `${f.id}:${f.online ? 1 : 0}:${f.isAI ? 1 : 0}:${f.eliminated ? 1 : 0}`)
+    .join('|');
+
+  if (sbSig !== lastSandboxSig) {
+    lastSandboxSig = sbSig;
+    const container = document.getElementById('sandbox-faction-buttons');
+    container.innerHTML = '';
+    for (const f of factions) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `sb-faction-btn${f.id === state.myFactionId ? ' active' : ''}`;
+      if (f.eliminated) btn.style.opacity = '0.38';
+
+      const dot = document.createElement('span');
+      dot.className = 'faction-dot-sm';
+      dot.style.backgroundColor = f.color;
+
+      const label = document.createElement('span');
+      label.textContent = `${f.id}${!f.online && !f.eliminated ? '❄' : ''}${f.isAI ? '·AI' : ''}`;
+
+      btn.appendChild(dot);
+      btn.appendChild(label);
+      btn.addEventListener('click', () => {
+        state.myFactionId = f.id;
+        state.selectedIds.clear();
+        updateHud();
+      });
+      container.appendChild(btn);
+    }
+  }
+
+  const activeF = state.factionMap.get(state.myFactionId);
+  const aiBtn = document.getElementById('btn-sb-toggle-ai');
+  const freezeBtn = document.getElementById('btn-sb-freeze');
+  if (activeF) {
+    aiBtn.textContent = `AI：${activeF.isAI ? '開' : '關'}`;
+    freezeBtn.textContent = activeF.online ? '設為離線凍結' : '本人重連解凍';
+    aiBtn.disabled = activeF.eliminated;
+    freezeBtn.disabled = activeF.eliminated;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Coordinate Transforms & Camera Controls (Rule C2)
+// ---------------------------------------------------------------------------
+function resizeCanvas() {
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.floor(window.innerWidth * dpr);
+  canvas.height = Math.floor(window.innerHeight * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+
+function screenToWorld(sx, sy) {
+  const cx = window.innerWidth / 2;
+  const cy = window.innerHeight / 2;
+  return {
+    x: (sx - cx) / state.camera.zoom + state.camera.x,
+    y: (sy - cy) / state.camera.zoom + state.camera.y,
+  };
+}
+
+function worldToScreen(wx, wy) {
+  const cx = window.innerWidth / 2;
+  const cy = window.innerHeight / 2;
+  return {
+    x: (wx - state.camera.x) * state.camera.zoom + cx,
+    y: (wy - state.camera.y) * state.camera.zoom + cy,
+  };
+}
+
+function clampCamera() {
+  if (!state.snapshot) return;
+  const pad = 120;
+  state.camera.x = Math.max(-pad, Math.min(state.snapshot.mapWidth + pad, state.camera.x));
+  state.camera.y = Math.max(-pad, Math.min(state.snapshot.mapHeight + pad, state.camera.y));
+}
+
+function fitMapToScreen() {
+  if (!state.snapshot) return;
+  const w = state.snapshot.mapWidth;
+  const h = state.snapshot.mapHeight;
+  const padX = 70;
+  const padY = 110;
+  const availW = Math.max(240, window.innerWidth - padX * 2);
+  const availH = Math.max(200, window.innerHeight - padY * 2);
+  const fitZoom = Math.min(availW / w, availH / h);
+  state.camera.minZoom = Math.min(0.18, fitZoom * 0.75);
+  state.camera.zoom = Math.max(state.camera.minZoom, Math.min(1.4, fitZoom));
+  state.camera.x = w / 2;
+  state.camera.y = h / 2;
+}
+
+function zoomAtScreenPoint(factor, sx, sy) {
+  const before = screenToWorld(sx, sy);
+  const nextZoom = Math.max(
+    state.camera.minZoom,
+    Math.min(state.camera.maxZoom, state.camera.zoom * factor)
+  );
+  state.camera.zoom = nextZoom;
+  const after = screenToWorld(sx, sy);
+  state.camera.x += before.x - after.x;
+  state.camera.y += before.y - after.y;
+  clampCamera();
+}
+
+// ---------------------------------------------------------------------------
+// Circular Diameter Selection & One-Click Dispatch (Rule C3)
+// ---------------------------------------------------------------------------
+function computeLiveDiameterSelection(x1, y1, x2, y2) {
+  const cx = (x1 + x2) / 2;
+  const cy = (y1 + y2) / 2;
+  const radius = Math.hypot(x2 - x1, y2 - y1) / 2;
+  const ids = new Set();
+
+  for (const [id, rs] of state.renderSoldiers.entries()) {
+    if (rs.factionId !== state.myFactionId || rs.stateCode === 3) continue;
+    const d = Math.hypot(rs.x - cx, rs.y - cy);
+    if (d <= radius + GAME_CONFIG.SOLDIER_RADIUS * 0.35) {
+      ids.add(id);
+    }
+  }
+  return ids;
+}
+
+function findBaseAtWorldPoint(wx, wy) {
+  if (!state.snapshot) return null;
+  for (const b of state.snapshot.bases) {
+    const hitR = b.effectiveRadius + 4;
+    if (Math.hypot(wx - b.x, wy - b.y) <= hitR) {
+      return b;
+    }
+  }
+  return null;
+}
+
+function dispatchSelectedToWorldPoint(wx, wy) {
+  if (!state.snapshot || state.selectedIds.size === 0) return false;
+  const myFaction = state.factionMap.get(state.myFactionId);
+  if (!myFaction || myFaction.eliminated || !myFaction.online) return false;
+
+  const soldierIds = Array.from(state.selectedIds);
+  const targetBase = findBaseAtWorldPoint(wx, wy);
+
+  if (targetBase) {
+    sendWs({
+      type: 'ISSUE_COMMAND',
+      factionId: state.myFactionId,
+      soldierIds,
+      target: { type: 'BASE', baseId: targetBase.id },
+    });
+    state.orderPulses.push({
+      x: targetBase.x,
+      y: targetBase.y,
+      radius: targetBase.effectiveRadius + 3,
+      maxRadius: targetBase.effectiveRadius + 20,
+      color: myFaction.color,
+      alpha: 0.75,
+    });
+  } else {
+    sendWs({
+      type: 'ISSUE_COMMAND',
+      factionId: state.myFactionId,
+      soldierIds,
+      target: { type: 'POS', x: wx, y: wy },
+    });
+    state.orderPulses.push({
+      x: wx,
+      y: wy,
+      radius: 4,
+      maxRadius: 24,
+      color: myFaction.color,
+      alpha: 0.75,
+    });
+  }
+
+  // Clear selection after dispatch so next tap doesn't accidentally yank marching troops back;
+  // player can re-drag a circle anytime to redirect moving soldiers.
+  state.selectedIds.clear();
+  updateHud();
+  return true;
+}
+
+// Pointer / Touch / Mouse Events on Battlefield Canvas
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+canvas.addEventListener(
+  'wheel',
+  (e) => {
+    if (!state.snapshot) return;
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.13 : 1 / 1.13;
+    zoomAtScreenPoint(factor, e.clientX, e.clientY);
+  },
+  { passive: false }
+);
+
+canvas.addEventListener('pointerdown', (e) => {
+  if (!state.snapshot) return;
+  canvas.setPointerCapture(e.pointerId);
+  state.activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+  // Two-finger pinch/pan gesture on touch devices
+  if (state.activeTouches.size === 2) {
+    state.pointer.active = false;
+    const pts = Array.from(state.activeTouches.values());
+    state.pinchPrevDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+    state.pinchPrevMid = {
+      x: (pts[0].x + pts[1].x) / 2,
+      y: (pts[0].y + pts[1].y) / 2,
+    };
+    return;
+  }
+
+  const worldPt = screenToWorld(e.clientX, e.clientY);
+  const shouldPan =
+    e.button === 1 || e.button === 2 || state.spacePressed || state.panToolActive;
+
+  state.pointer.active = true;
+  state.pointer.pointerId = e.pointerId;
+  state.pointer.button = e.button;
+  state.pointer.mode = shouldPan ? 'PAN' : 'SELECT';
+  state.pointer.startScreenX = e.clientX;
+  state.pointer.startScreenY = e.clientY;
+  state.pointer.currScreenX = e.clientX;
+  state.pointer.currScreenY = e.clientY;
+  state.pointer.startWorldX = worldPt.x;
+  state.pointer.startWorldY = worldPt.y;
+  state.pointer.currWorldX = worldPt.x;
+  state.pointer.currWorldY = worldPt.y;
+  state.pointer.isDragging = false;
+
+  if (shouldPan) {
+    canvas.classList.add('panning');
+  }
+});
+
+canvas.addEventListener('pointermove', (e) => {
+  if (state.activeTouches.has(e.pointerId)) {
+    state.activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  }
+
+  if (state.activeTouches.size === 2) {
+    const pts = Array.from(state.activeTouches.values());
+    const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+    const mid = {
+      x: (pts[0].x + pts[1].x) / 2,
+      y: (pts[0].y + pts[1].y) / 2,
+    };
+    if (state.pinchPrevMid) {
+      state.camera.x -= (mid.x - state.pinchPrevMid.x) / state.camera.zoom;
+      state.camera.y -= (mid.y - state.pinchPrevMid.y) / state.camera.zoom;
+      clampCamera();
+    }
+    if (state.pinchPrevDist && state.pinchPrevDist > 12 && dist > 12) {
+      zoomAtScreenPoint(dist / state.pinchPrevDist, mid.x, mid.y);
+    }
+    state.pinchPrevDist = dist;
+    state.pinchPrevMid = mid;
+    return;
+  }
+
+  if (!state.pointer.active || e.pointerId !== state.pointer.pointerId) return;
+
+  const dxScreen = e.clientX - state.pointer.startScreenX;
+  const dyScreen = e.clientY - state.pointer.startScreenY;
+  if (!state.pointer.isDragging && Math.hypot(dxScreen, dyScreen) > 6) {
+    state.pointer.isDragging = true;
+  }
+
+  if (state.pointer.mode === 'PAN') {
+    const stepX = e.clientX - state.pointer.currScreenX;
+    const stepY = e.clientY - state.pointer.currScreenY;
+    state.camera.x -= stepX / state.camera.zoom;
+    state.camera.y -= stepY / state.camera.zoom;
+    clampCamera();
+  }
+
+  state.pointer.currScreenX = e.clientX;
+  state.pointer.currScreenY = e.clientY;
+  const worldPt = screenToWorld(e.clientX, e.clientY);
+  state.pointer.currWorldX = worldPt.x;
+  state.pointer.currWorldY = worldPt.y;
+});
+
+const enemyCardsPopover = document.getElementById('enemy-cards-popover');
+
+function hideEnemyCardsPopover() {
+  if (enemyCardsPopover) enemyCardsPopover.classList.add('hidden');
+}
+
+function showEnemyCardsPopover(factionId) {
+  const faction = state.factionMap.get(factionId);
+  if (!faction || !enemyCardsPopover) return;
+
+  document.getElementById('enemy-popover-dot').style.backgroundColor = faction.color;
+  document.getElementById('enemy-popover-title').textContent = `敵方陣營 ${faction.id} · 持有卡牌`;
+
+  const list = document.getElementById('enemy-popover-list');
+  list.innerHTML = '';
+
+  const cards = Array.isArray(faction.cards) ? faction.cards : [];
+  if (cards.length === 0) {
+    const emptyEl = document.createElement('div');
+    emptyEl.className = 'enemy-card-row-desc';
+    emptyEl.textContent = faction.draftReady ? '無持有卡牌' : '尚未完成選卡';
+    list.appendChild(emptyEl);
+  } else {
+    for (const cid of cards) {
+      const card = CARD_BY_ID[cid];
+      if (!card) continue;
+      const row = document.createElement('div');
+      row.className = 'enemy-card-row';
+      row.innerHTML = `
+        <div class="enemy-card-row-top">
+          <span>${card.name}</span>
+          <span class="enemy-card-row-cat">${card.category} · ${card.triggerLabel}</span>
+        </div>
+        <div class="enemy-card-row-desc">${card.desc}</div>
+      `;
+      list.appendChild(row);
+    }
+  }
+
+  enemyCardsPopover.classList.remove('hidden');
+}
+
+document.getElementById('btn-close-enemy-popover')?.addEventListener('click', () => {
+  hideEnemyCardsPopover();
+});
+
+function finishPointer(e) {
+  state.activeTouches.delete(e.pointerId);
+  if (state.activeTouches.size < 2) {
+    state.pinchPrevDist = null;
+    state.pinchPrevMid = null;
+  }
+
+  if (!state.pointer.active || e.pointerId !== state.pointer.pointerId) return;
+  canvas.classList.remove('panning');
+
+  const worldPt = screenToWorld(e.clientX, e.clientY);
+  state.pointer.currWorldX = worldPt.x;
+  state.pointer.currWorldY = worldPt.y;
+
+  if (state.pointer.mode === 'SELECT') {
+    if (state.pointer.isDragging) {
+      hideEnemyCardsPopover();
+      // Rule C3: Commit diameter-circle selection! Does NOT change soldier behavior.
+      state.selectedIds = computeLiveDiameterSelection(
+        state.pointer.startWorldX,
+        state.pointer.startWorldY,
+        state.pointer.currWorldX,
+        state.pointer.currWorldY
+      );
+      updateHud();
+    } else {
+      // Single left-click / tap without dragging:
+      // If soldiers are currently selected, dispatch immediately!
+      if (state.selectedIds.size > 0) {
+        hideEnemyCardsPopover();
+        dispatchSelectedToWorldPoint(worldPt.x, worldPt.y);
+      } else {
+        // Unselected click: check if clicking an enemy player's base to inspect their chosen cards
+        const clickedBase = findBaseAtWorldPoint(worldPt.x, worldPt.y);
+        if (clickedBase && clickedBase.ownerId && clickedBase.ownerId !== state.myFactionId) {
+          showEnemyCardsPopover(clickedBase.ownerId);
+        } else {
+          const quickPick = computeLiveDiameterSelection(
+            worldPt.x - 7,
+            worldPt.y,
+            worldPt.x + 7,
+            worldPt.y
+          );
+          if (quickPick.size > 0) {
+            hideEnemyCardsPopover();
+            state.selectedIds = quickPick;
+            updateHud();
+          } else {
+            hideEnemyCardsPopover();
+          }
+        }
+      }
+    }
+  } else if (state.pointer.mode === 'PAN' && !state.pointer.isDragging && e.button === 2) {
+    // Right-click without dragging: if soldiers are selected, dispatch immediately! (Rule C3)
+    if (state.selectedIds.size > 0) {
+      hideEnemyCardsPopover();
+      dispatchSelectedToWorldPoint(worldPt.x, worldPt.y);
+    }
+  }
+
+  state.pointer.active = false;
+}
+
+canvas.addEventListener('pointerup', finishPointer);
+canvas.addEventListener('pointercancel', finishPointer);
+
+// Minimap Click & Drag Navigation
+let minimapDragging = false;
+function panCameraFromMinimapEvent(e) {
+  if (!state.snapshot) return;
+  const rect = minimapCanvas.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const my = e.clientY - rect.top;
+  const pad = 8;
+  const scale = Math.min(
+    (minimapCanvas.width - pad * 2) / state.snapshot.mapWidth,
+    (minimapCanvas.height - pad * 2) / state.snapshot.mapHeight
+  );
+  const ox = (minimapCanvas.width - state.snapshot.mapWidth * scale) / 2;
+  const oy = (minimapCanvas.height - state.snapshot.mapHeight * scale) / 2;
+
+  state.camera.x = (mx - ox) / scale;
+  state.camera.y = (my - oy) / scale;
+  clampCamera();
+}
+
+minimapCanvas.addEventListener('pointerdown', (e) => {
+  minimapDragging = true;
+  minimapCanvas.setPointerCapture(e.pointerId);
+  panCameraFromMinimapEvent(e);
+});
+minimapCanvas.addEventListener('pointermove', (e) => {
+  if (minimapDragging) panCameraFromMinimapEvent(e);
+});
+minimapCanvas.addEventListener('pointerup', () => {
+  minimapDragging = false;
+});
+
+// Keyboard Shortcuts
+window.addEventListener('keydown', (e) => {
+  if (e.target && ['INPUT', 'TEXTAREA'].includes(e.target.tagName)) return;
+  if (e.code === 'Space') {
+    state.spacePressed = true;
+    canvas.classList.add('panning');
+  } else if (e.key === 'Escape') {
+    state.selectedIds.clear();
+    updateHud();
+  } else if (e.key === 'f' || e.key === 'F') {
+    fitMapToScreen();
+  } else {
+    state.keysPressed.add(e.code);
+  }
+});
+
+window.addEventListener('keyup', (e) => {
+  if (e.code === 'Space') {
+    state.spacePressed = false;
+    if (!state.panToolActive) canvas.classList.remove('panning');
+  }
+  state.keysPressed.delete(e.code);
+});
+
+// ---------------------------------------------------------------------------
+// Minimalist Geometric Battlefield Renderer (Rules C1 & D1)
+// ---------------------------------------------------------------------------
+let lastFrameTime = performance.now();
+
+function renderLoop(now) {
+  const dt = Math.min(0.08, (now - lastFrameTime) / 1000);
+  lastFrameTime = now;
+
+  // Smooth keyboard camera pan
+  if (state.snapshot && state.keysPressed.size > 0) {
+    const panSpeed = 520 / state.camera.zoom;
+    if (state.keysPressed.has('KeyW') || state.keysPressed.has('ArrowUp')) {
+      state.camera.y -= panSpeed * dt;
+    }
+    if (state.keysPressed.has('KeyS') || state.keysPressed.has('ArrowDown')) {
+      state.camera.y += panSpeed * dt;
+    }
+    if (state.keysPressed.has('KeyA') || state.keysPressed.has('ArrowLeft')) {
+      state.camera.x -= panSpeed * dt;
+    }
+    if (state.keysPressed.has('KeyD') || state.keysPressed.has('ArrowRight')) {
+      state.camera.x += panSpeed * dt;
+    }
+    clampCamera();
+  }
+
+  // Smoothly interpolate soldier dot coordinates between authoritative snapshots
+  const lerpFactor = Math.min(1, dt * 22);
+  for (const rs of state.renderSoldiers.values()) {
+    rs.x += (rs.tx - rs.x) * lerpFactor;
+    rs.y += (rs.ty - rs.y) * lerpFactor;
+  }
+
+  drawBattlefield(dt);
+  drawMinimap();
+
+  requestAnimationFrame(renderLoop);
+}
+
+function drawBattlefield(dt) {
+  const viewW = window.innerWidth;
+  const viewH = window.innerHeight;
+
+  // Warm matte off-white background
+  ctx.fillStyle = '#EAE7DF';
+  ctx.fillRect(0, 0, viewW, viewH);
+
+  if (!state.snapshot) return;
+
+  const snap = state.snapshot;
+  const zoom = state.camera.zoom;
+
+  ctx.save();
+  ctx.translate(viewW / 2, viewH / 2);
+  ctx.scale(zoom, zoom);
+  ctx.translate(-state.camera.x, -state.camera.y);
+
+  // Bounded Arena Surface (clean matte sheet, no grid lines!)
+  ctx.fillStyle = '#F5F3EE';
+  ctx.fillRect(0, 0, snap.mapWidth, snap.mapHeight);
+  ctx.strokeStyle = 'rgba(27, 29, 33, 0.15)';
+  ctx.lineWidth = 1.5 / zoom;
+  ctx.strokeRect(0, 0, snap.mapWidth, snap.mapHeight);
+
+  // Live preview of diameter selection circle while dragging
+  let previewIds = null;
+  if (state.pointer.active && state.pointer.mode === 'SELECT' && state.pointer.isDragging) {
+    previewIds = computeLiveDiameterSelection(
+      state.pointer.startWorldX,
+      state.pointer.startWorldY,
+      state.pointer.currWorldX,
+      state.pointer.currWorldY
+    );
+  }
+
+  // 1. Draw Bases (Rule C1 & D1):
+  // - Outer dashed circles for all remaining upgradeable levels (L+1 .. MAX_LEVEL)
+  // - Solid large circle of radius = effectiveRadius (smoothly grows toward next dashed ring during upgrade!)
+  // - Player bases show centered faction letter (A, B, C...); gray neutral bases show NO text
+  // - Value-less HP bar strip displaying current HP percentage (no numbers, no level text!)
+  for (const b of snap.bases) {
+    const owner = b.ownerId ? state.factionMap.get(b.ownerId) : null;
+    const fillColor = owner ? owner.color : GAME_CONFIG.NEUTRAL_COLOR;
+    const isFrozen = owner ? !owner.online && !owner.eliminated : false;
+
+    // 1a. Dashed circles for future upgradeable levels (strictly up to this base's own maxLevel!)
+    const baseMaxLevel = b.maxLevel ?? GAME_CONFIG.MAX_LEVEL;
+    if (b.level < baseMaxLevel) {
+      ctx.save();
+      ctx.setLineDash([5, 5]);
+      ctx.lineWidth = 1.25;
+      for (let lv = b.level + 1; lv <= baseMaxLevel; lv++) {
+        const dashRadius = GAME_CONFIG.LEVELS[lv].radius;
+        // Subtle progressive opacity so immediate next level ring is clearest
+        const stepOffset = lv - b.level;
+        const alpha = Math.max(0.16, 0.4 - (stepOffset - 1) * 0.065);
+        ctx.strokeStyle = owner
+          ? hexWithAlpha(fillColor, alpha + 0.08)
+          : `rgba(55, 60, 70, ${alpha})`;
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, dashRadius, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 1b. Solid Base Circle (radius = b.effectiveRadius)
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, b.effectiveRadius, 0, Math.PI * 2);
+    ctx.fillStyle = fillColor;
+    ctx.fill();
+
+    // If faction is offline/frozen, draw a subtle inner frost ring without changing faction color
+    if (isFrozen) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.75)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, Math.max(4, b.effectiveRadius - 3), 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 1c. Center Faction Letter on Player Bases ONLY (Rule D1: neutral gray shows NO text)
+    if (owner) {
+      const code = owner.id;
+      const fontSize = Math.max(
+        10,
+        Math.round(b.effectiveRadius * (code.length > 1 ? 0.56 : 0.68))
+      );
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = `700 ${fontSize}px 'Inter', sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(code, b.x, b.y + 0.5);
+    }
+
+    // 1d. Value-less HP Percentage Bar Strip (Rule C1: 沒有數值的條帶顯示現在的血量百分比)
+    const barWidth = Math.max(26, b.effectiveRadius * 1.45);
+    const barHeight = 4.6;
+    const barX = b.x - barWidth / 2;
+    const barY = b.y + b.effectiveRadius + 6.5;
+    const hpRatio = b.maxHp > 0 ? Math.max(0, Math.min(1, b.hp / b.maxHp)) : 0;
+
+    // Track background
+    drawRoundedBar(ctx, barX, barY, barWidth, barHeight, 2.3, 'rgba(27, 29, 33, 0.16)');
+    // Filled HP percentage strip
+    if (hpRatio > 0) {
+      drawRoundedBar(
+        ctx,
+        barX,
+        barY,
+        Math.max(2.5, barWidth * hpRatio),
+        barHeight,
+        2.3,
+        owner ? fillColor : '#5E6470'
+      );
+    }
+  }
+
+  // 1.5. Slow Tower Auras (soft tinted zones underneath bases/soldiers)
+  if (Array.isArray(snap.towers)) {
+    for (const t of snap.towers) {
+      if (t.type !== 'SLOW') continue;
+      const base = snap.bases.find((bb) => bb.id === t.baseId);
+      const owner = state.factionMap.get(t.ownerId);
+      if (!base || !owner || !owner.online) continue;
+      const rAura = base.effectiveRadius * GAME_CONFIG.SLOW_TOWER_RADIUS_MULT;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(base.x, base.y, rAura, 0, Math.PI * 2);
+      ctx.fillStyle = hexWithAlpha(owner.color, 0.055);
+      ctx.fill();
+      ctx.setLineDash([4, 6]);
+      ctx.strokeStyle = hexWithAlpha(owner.color, 0.28);
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // 2. Transient Command Pulses & Shockwave Tower Ripples
+  for (let i = state.orderPulses.length - 1; i >= 0; i--) {
+    const p = state.orderPulses[i];
+    p.radius += (p.maxRadius - p.radius) * Math.min(1, dt * 10);
+    p.alpha -= dt * 1.65;
+    if (p.alpha <= 0.02) {
+      state.orderPulses.splice(i, 1);
+      continue;
+    }
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+    ctx.strokeStyle = hexWithAlpha(p.color, p.alpha);
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+  }
+
+  for (let i = state.shockwaveVisuals.length - 1; i >= 0; i--) {
+    const w = state.shockwaveVisuals[i];
+    w.radius += (w.maxRadius - w.radius) * Math.min(1, dt * 14);
+    w.alpha -= dt * 2.2;
+    if (w.alpha <= 0.02) {
+      state.shockwaveVisuals.splice(i, 1);
+      continue;
+    }
+    ctx.beginPath();
+    ctx.arc(w.x, w.y, w.radius, 0, Math.PI * 2);
+    ctx.strokeStyle = hexWithAlpha(w.color, w.alpha);
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+  }
+
+  // 2.5. Fire Tower Cones (1/5 circle = 72 deg)
+  if (Array.isArray(snap.towers)) {
+    const halfCone = GAME_CONFIG.FIRE_TOWER_CONE_ANGLE / 2;
+    for (const t of snap.towers) {
+      if (t.type !== 'FIRE' || !t.burning) continue;
+      const flameRadius = t.rBase * GAME_CONFIG.FIRE_TOWER_FLAME_MULT;
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(t.x, t.y);
+      ctx.arc(t.x, t.y, flameRadius, t.fireDir - halfCone, t.fireDir + halfCone);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(234, 88, 12, 0.24)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(220, 38, 38, 0.55)';
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // 3. Draw Soldier Dots
+  const sRad = GAME_CONFIG.SOLDIER_RADIUS;
+  for (const [id, rs] of state.renderSoldiers.entries()) {
+    const f = state.factionMap.get(rs.factionId);
+    const color = f ? f.color : '#555555';
+    const isSelected = previewIds ? previewIds.has(id) : state.selectedIds.has(id);
+
+    if (isSelected) {
+      ctx.beginPath();
+      ctx.arc(rs.x, rs.y, sRad + 2.8, 0, Math.PI * 2);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fill();
+      ctx.strokeStyle = '#1B1D21';
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+    }
+
+    ctx.beginPath();
+    ctx.arc(rs.x, rs.y, sRad, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+
+    // Subtle white center pinpoint for frozen soldiers so frozen status is clear without turning gray
+    if (rs.stateCode === 3) {
+      ctx.beginPath();
+      ctx.arc(rs.x, rs.y, 1.5, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.fill();
+    }
+  }
+
+  // 3.5. Draw Defense Tower Dots & Function Icons + Flying Gun-Tower Bullets
+  if (Array.isArray(snap.towers)) {
+    for (const t of snap.towers) {
+      const f = state.factionMap.get(t.ownerId);
+      const color = f ? f.color : '#1B1D21';
+      const base = snap.bases.find((bb) => bb.id === t.baseId);
+      const drawX = t.type === 'SHOCKWAVE' && base ? base.x : t.x;
+      const drawY = t.type === 'SHOCKWAVE' && base ? base.y - base.effectiveRadius : t.y;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(drawX, drawY, 6.4, 0, Math.PI * 2);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.fillStyle = color;
+      ctx.font = "700 8px 'Inter', sans-serif";
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const glyph =
+        t.type === 'GUN' ? '⊕' : t.type === 'FIRE' ? '▲' : t.type === 'SHOCKWAVE' ? '◎' : '❄';
+      ctx.fillText(glyph, drawX, drawY + 0.5);
+      ctx.restore();
+    }
+  }
+
+  if (Array.isArray(snap.bullets)) {
+    for (const tuple of snap.bullets) {
+      const [, fId, bx, by] = tuple;
+      const f = state.factionMap.get(fId);
+      ctx.beginPath();
+      ctx.arc(bx, by, GAME_CONFIG.GUN_BULLET_RADIUS, 0, Math.PI * 2);
+      ctx.fillStyle = f ? f.color : '#1B1D21';
+      ctx.fill();
+    }
+  }
+
+  // 4. Draw Active Two-Point Diameter Selection Circle (Rule C3)
+  if (state.pointer.active && state.pointer.mode === 'SELECT' && state.pointer.isDragging) {
+    const x1 = state.pointer.startWorldX;
+    const y1 = state.pointer.startWorldY;
+    const x2 = state.pointer.currWorldX;
+    const y2 = state.pointer.currWorldY;
+    const cx = (x1 + x2) / 2;
+    const cy = (y1 + y2) / 2;
+    const r = Math.hypot(x2 - x1, y2 - y1) / 2;
+
+    const myColor = state.factionMap.get(state.myFactionId)?.color || '#1B1D21';
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fillStyle = hexWithAlpha(myColor, 0.09);
+    ctx.fill();
+    ctx.lineWidth = 1.5 / zoom;
+    ctx.strokeStyle = hexWithAlpha(myColor, 0.85);
+    ctx.stroke();
+
+    // Subtle diameter chord showing start point -> current cursor
+    ctx.setLineDash([4 / zoom, 4 / zoom]);
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.strokeStyle = hexWithAlpha(myColor, 0.45);
+    ctx.lineWidth = 1.1 / zoom;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+function drawMinimap() {
+  if (!state.snapshot || hudLayer.classList.contains('hidden')) return;
+  const snap = state.snapshot;
+  const mw = minimapCanvas.width;
+  const mh = minimapCanvas.height;
+
+  minimapCtx.clearRect(0, 0, mw, mh);
+  minimapCtx.fillStyle = '#EAE7DF';
+  minimapCtx.fillRect(0, 0, mw, mh);
+
+  const pad = 8;
+  const scale = Math.min((mw - pad * 2) / snap.mapWidth, (mh - pad * 2) / snap.mapHeight);
+  const ox = (mw - snap.mapWidth * scale) / 2;
+  const oy = (mh - snap.mapHeight * scale) / 2;
+
+  minimapCtx.fillStyle = '#F6F4EF';
+  minimapCtx.fillRect(ox, oy, snap.mapWidth * scale, snap.mapHeight * scale);
+  minimapCtx.strokeStyle = 'rgba(27, 29, 33, 0.16)';
+  minimapCtx.lineWidth = 1;
+  minimapCtx.strokeRect(ox, oy, snap.mapWidth * scale, snap.mapHeight * scale);
+
+  // Draw soldiers as tiny crisp pixels
+  for (const rs of state.renderSoldiers.values()) {
+    const f = state.factionMap.get(rs.factionId);
+    minimapCtx.fillStyle = f ? f.color : '#666';
+    minimapCtx.fillRect(ox + rs.x * scale - 0.8, oy + rs.y * scale - 0.8, 1.7, 1.7);
+  }
+
+  // Draw bases as proportional dots
+  for (const b of snap.bases) {
+    const f = b.ownerId ? state.factionMap.get(b.ownerId) : null;
+    minimapCtx.beginPath();
+    minimapCtx.arc(
+      ox + b.x * scale,
+      oy + b.y * scale,
+      Math.max(2.4, b.effectiveRadius * scale * 1.15),
+      0,
+      Math.PI * 2
+    );
+    minimapCtx.fillStyle = f ? f.color : GAME_CONFIG.NEUTRAL_COLOR;
+    minimapCtx.fill();
+  }
+
+  // Draw current camera viewport box
+  const topLeft = screenToWorld(0, 0);
+  const botRight = screenToWorld(window.innerWidth, window.innerHeight);
+  const vx = ox + topLeft.x * scale;
+  const vy = oy + topLeft.y * scale;
+  const vw = (botRight.x - topLeft.x) * scale;
+  const vh = (botRight.y - topLeft.y) * scale;
+
+  minimapCtx.strokeStyle = '#1B1D21';
+  minimapCtx.lineWidth = 1.25;
+  minimapCtx.strokeRect(vx, vy, vw, vh);
+}
+
+function drawRoundedBar(context, x, y, w, h, r, fill) {
+  const radius = Math.min(r, w / 2, h / 2);
+  context.beginPath();
+  context.moveTo(x + radius, y);
+  context.arcTo(x + w, y, x + w, y + h, radius);
+  context.arcTo(x + w, y + h, x, y + h, radius);
+  context.arcTo(x, y + h, x, y, radius);
+  context.arcTo(x, y, x + w, y, radius);
+  context.closePath();
+  context.fillStyle = fill;
+  context.fill();
+}
+
+function hexWithAlpha(hex, alpha) {
+  const clean = hex.replace('#', '');
+  const num = parseInt(clean, 16);
+  const r = (num >> 16) & 255;
+  const g = (num >> 8) & 255;
+  const b = num & 255;
+  return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, alpha))})`;
+}
+
+// ---------------------------------------------------------------------------
+// Menu & Lobby UI Bindings
+// ---------------------------------------------------------------------------
+function formatRangeBadge(count) {
+  const lastCode = indexToFactionCode(count - 1);
+  return `${count} 陣營 (A~${lastCode})`;
+}
+
+// Mode Tabs
+document.querySelectorAll('.mode-tab').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.mode-tab').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    const mode = btn.dataset.mode;
+    state.selectedTab = mode;
+    document.getElementById('panel-single').classList.toggle('hidden', mode !== 'SINGLE_AI');
+    document.getElementById('panel-multi').classList.toggle('hidden', mode !== 'MULTIPLAYER');
+    document.getElementById('panel-sandbox').classList.toggle('hidden', mode !== 'SANDBOX');
+  });
+});
+
+// Single Player Slider & Presets
+const singleRange = document.getElementById('single-player-count');
+const singleBadge = document.getElementById('single-count-badge');
+function updateSingleCount(val) {
+  const n = Math.max(2, Math.min(30, Number(val) || 4));
+  singleRange.value = String(n);
+  singleBadge.textContent = formatRangeBadge(n);
+  document.querySelectorAll('#single-presets .chip-btn').forEach((c) => {
+    c.classList.toggle('active', Number(c.dataset.count) === n);
+  });
+}
+singleRange.addEventListener('input', () => updateSingleCount(singleRange.value));
+document.querySelectorAll('#single-presets .chip-btn').forEach((chip) => {
+  chip.addEventListener('click', () => updateSingleCount(chip.dataset.count));
+});
+
+document.getElementById('btn-start-single').addEventListener('click', () => {
+  sendWs({
+    type: 'CREATE_ROOM',
+    mode: 'SINGLE_AI',
+    maxPlayers: Number(singleRange.value),
+  });
+});
+
+// Multiplayer Controls
+const multiRange = document.getElementById('multi-player-count');
+const multiBadge = document.getElementById('multi-count-badge');
+multiRange.addEventListener('input', () => {
+  multiBadge.textContent = `${multiRange.value} 人`;
+});
+
+document.getElementById('btn-create-multi').addEventListener('click', () => {
+  sendWs({
+    type: 'CREATE_ROOM',
+    mode: 'MULTIPLAYER',
+    maxPlayers: Number(multiRange.value),
+    aiFill: document.getElementById('multi-ai-fill').checked,
+  });
+});
+
+document.getElementById('btn-join-multi').addEventListener('click', () => {
+  const code = document.getElementById('join-room-input').value.trim().toUpperCase();
+  if (!code) {
+    showToast('請輸入 5 碼房間代碼');
+    return;
+  }
+  sendWs({ type: 'JOIN_ROOM', roomId: code });
+});
+
+document.getElementById('btn-manual-reconnect').addEventListener('click', () => {
+  const raw = document.getElementById('manual-reconnect-input').value.trim();
+  const parts = raw.split(':');
+  if (parts.length < 3) {
+    showToast('重連碼格式為 ROOM:FACTION:TOKEN');
+    return;
+  }
+  attemptReconnect(parts[0], parts[1], parts.slice(2).join(':'));
+});
+
+// Saved Session Banner Buttons
+document.getElementById('btn-quick-reconnect').addEventListener('click', () => {
+  const saved = loadSavedSession();
+  if (saved) {
+    attemptReconnect(saved.roomId, saved.factionId, saved.reconnectToken);
+  }
+});
+document.getElementById('btn-clear-saved').addEventListener('click', () => {
+  clearSavedSession();
+});
+
+// Sandbox Controls
+const sbRange = document.getElementById('sandbox-player-count');
+const sbBadge = document.getElementById('sandbox-count-badge');
+sbRange.addEventListener('input', () => {
+  sbBadge.textContent = formatRangeBadge(Number(sbRange.value));
+});
+
+document.getElementById('btn-start-sandbox').addEventListener('click', () => {
+  sendWs({
+    type: 'CREATE_ROOM',
+    mode: 'SANDBOX',
+    maxPlayers: Number(sbRange.value),
+    sandboxAi: document.getElementById('sandbox-enable-ai').checked,
+  });
+});
+
+// Waiting Lobby Controls
+function renderLobby(lobby) {
+  document.getElementById('lobby-room-code').textContent = lobby.roomId;
+  document.getElementById('lobby-my-faction').textContent = `你的陣營：${state.myFactionId}`;
+
+  const list = document.getElementById('lobby-slots-list');
+  list.innerHTML = '';
+  for (const s of lobby.slots) {
+    const card = document.createElement('div');
+    card.className = 'lobby-slot-card';
+    const dot = document.createElement('span');
+    dot.className = 'slot-dot';
+    dot.style.backgroundColor = s.color;
+    const txt = document.createElement('span');
+    txt.textContent = s.connected
+      ? `${s.factionId} · 已連線`
+      : lobby.aiFill
+        ? `${s.factionId} · AI 候補`
+        : `${s.factionId} · 等待中`;
+    if (!s.connected) txt.style.color = 'var(--text-muted)';
+    card.appendChild(dot);
+    card.appendChild(txt);
+    list.appendChild(card);
+  }
+
+  const isHost = state.myFactionId === lobby.hostFactionId;
+  const aiCheck = document.getElementById('lobby-ai-checkbox');
+  aiCheck.checked = lobby.aiFill;
+  aiCheck.disabled = !isHost;
+  document.getElementById('btn-lobby-start').disabled = !isHost;
+  document.getElementById('btn-lobby-start').textContent = isHost
+    ? '開始對局'
+    : '等待房主開始...';
+}
+
+document.getElementById('lobby-ai-checkbox').addEventListener('change', (e) => {
+  sendWs({ type: 'TOGGLE_LOBBY_AI', aiFill: e.target.checked });
+});
+
+document.getElementById('btn-copy-room').addEventListener('click', async () => {
+  if (!state.roomId) return;
+  try {
+    await navigator.clipboard.writeText(state.roomId);
+    showToast(`已複製房間代碼：${state.roomId}`);
+  } catch {
+    showToast(`房間代碼：${state.roomId}`);
+  }
+});
+
+document.getElementById('btn-lobby-start').addEventListener('click', () => {
+  sendWs({ type: 'START_ROOM' });
+});
+
+document.getElementById('btn-lobby-leave').addEventListener('click', () => {
+  returnToMainMenu(true);
+});
+
+// In-Game HUD Buttons
+document.getElementById('btn-clear-selection').addEventListener('click', () => {
+  state.selectedIds.clear();
+  updateHud();
+});
+
+const panModeBtn = document.getElementById('btn-pan-mode');
+panModeBtn.addEventListener('click', () => {
+  state.panToolActive = !state.panToolActive;
+  panModeBtn.classList.toggle('active', state.panToolActive);
+  panModeBtn.textContent = state.panToolActive ? '模式：平移' : '模式：框選';
+  canvas.classList.toggle('panning', state.panToolActive);
+});
+
+document.getElementById('btn-fit-map').addEventListener('click', () => {
+  fitMapToScreen();
+});
+
+document.getElementById('btn-zoom-in').addEventListener('click', () => {
+  zoomAtScreenPoint(1.22, window.innerWidth / 2, window.innerHeight / 2);
+});
+
+document.getElementById('btn-zoom-out').addEventListener('click', () => {
+  zoomAtScreenPoint(1 / 1.22, window.innerWidth / 2, window.innerHeight / 2);
+});
+
+document.getElementById('btn-copy-reconnect').addEventListener('click', async () => {
+  if (!state.roomId || !state.myFactionId || !state.reconnectToken) return;
+  const fullCode = `${state.roomId}:${state.myFactionId}:${state.reconnectToken}`;
+  try {
+    await navigator.clipboard.writeText(fullCode);
+    showToast('已複製本人專屬重連碼');
+  } catch {
+    showToast(`重連碼：${fullCode}`, 4500);
+  }
+});
+
+document.getElementById('btn-sim-disconnect').addEventListener('click', () => {
+  sendWs({ type: 'SIMULATE_DISCONNECT' });
+});
+
+document.getElementById('btn-leave-match').addEventListener('click', () => {
+  returnToMainMenu(true);
+});
+
+document.getElementById('btn-reopen-results')?.addEventListener('click', () => {
+  if (!state.snapshot?.gameOver) return;
+  state.modalDismissedForGameOver = false;
+  ingestSnapshot(state.snapshot, false);
+});
+
+document.getElementById('btn-banner-exit')?.addEventListener('click', () => {
+  returnToMainMenu(true);
+});
+
+// Sandbox Toolbar Actions
+document.getElementById('btn-sb-toggle-ai').addEventListener('click', () => {
+  sendWs({ type: 'SANDBOX_TOGGLE_AI', factionId: state.myFactionId });
+});
+
+document.getElementById('btn-sb-freeze').addEventListener('click', () => {
+  const f = state.factionMap.get(state.myFactionId);
+  if (!f) return;
+  if (f.online) {
+    sendWs({ type: 'SIMULATE_DISCONNECT', factionId: state.myFactionId });
+  } else {
+    const tok = state.sandboxTokens[state.myFactionId];
+    sendWs({
+      type: 'SANDBOX_RECONNECT',
+      factionId: state.myFactionId,
+      reconnectToken: tok,
+    });
+  }
+});
+
+// Initialize
+refreshSavedBanner();
+initGoogleAuth();
+requestAnimationFrame(renderLoop);

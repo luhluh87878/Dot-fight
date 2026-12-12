@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>圓點戰略 Dot RTS — 即時戰略對戰</title>
+    <meta
+      name="description"
+      content="極簡幾何圓點即時戰略遊戲：支援單人電腦 AI、多人連線開房、斷線凍結重連與沙盒測試模式。"
+    />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='none' stroke='%231B1D21' stroke-width='1.5' stroke-dasharray='3 3'/%3E%3Ccircle cx='16' cy='16' r='8' fill='%23D93829'/%3E%3C/svg%3E"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Noto+Sans+TC:wght@400;500;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/index.css" />
+    <script src="https://accounts.google.com/gsi/client" async defer></script>
+  </head>
+  <body>
+    <!-- Fullscreen Dynamic Battlefield Canvas -->
+    <canvas id="battlefield-canvas"></canvas>
+
+    <!-- Main Menu & Multiplayer Lobby Overlay -->
+    <main id="menu-overlay" class="overlay-backdrop">
+      <section class="menu-shell" aria-labelledby="app-title">
+        <header class="menu-header">
+          <div class="brand-mark">
+            <div class="brand-dots" aria-hidden="true"></div>
+            <div>
+              <h1 id="app-title">圓點戰略</h1>
+              <p class="menu-subtitle">極簡幾何即時戰略 · 權威事件同步</p>
+            </div>
+          </div>
+          <div id="auth-widget" class="auth-widget">
+            <div id="google-signin-btn"></div>
+            <button id="btn-dev-google-login" class="btn btn-secondary btn-sm hidden" type="button">
+              Google 登入
+            </button>
+            <div id="auth-user-pill" class="auth-user-pill hidden">
+              <img id="auth-user-avatar" class="auth-avatar hidden" alt="" />
+              <span id="auth-user-name">玩家</span>
+              <button id="btn-auth-logout" class="btn btn-secondary btn-sm" style="padding: 2px 7px; font-size: 0.72rem;" type="button">
+                登出
+              </button>
+            </div>
+          </div>
+        </header>
+
+        <!-- Saved Session Quick Reconnect Banner -->
+        <div id="saved-reconnect-banner" class="reconnect-banner hidden">
+          <div class="reconnect-banner-info">
+            偵測到未結束對局：房間 <strong id="saved-room-label">-</strong> · 陣營
+            <strong id="saved-faction-label">-</strong>
+          </div>
+          <div style="display: flex; gap: 6px;">
+            <button id="btn-quick-reconnect" class="btn btn-primary btn-sm" type="button">
+              重新連線
+            </button>
+            <button id="btn-clear-saved" class="btn btn-secondary btn-sm" type="button">
+              清除
+            </button>
+          </div>
+        </div>
+
+        <!-- Mode Selector -->
+        <div id="menu-setup-view">
+          <nav class="mode-tabs" role="tablist" aria-label="對戰模式選擇">
+            <button
+              id="tab-single"
+              class="mode-tab active"
+              type="button"
+              data-mode="SINGLE_AI"
+              role="tab"
+            >
+              單人對戰 AI
+            </button>
+            <button
+              id="tab-multi"
+              class="mode-tab"
+              type="button"
+              data-mode="MULTIPLAYER"
+              role="tab"
+            >
+              多人連線開房
+            </button>
+            <button
+              id="tab-sandbox"
+              class="mode-tab"
+              type="button"
+              data-mode="SANDBOX"
+              role="tab"
+            >
+              沙盒測試
+            </button>
+          </nav>
+
+          <!-- Panel 1: Single Player vs AI -->
+          <div id="panel-single" class="panel-section">
+            <div class="field-group">
+              <div class="field-label-row">
+                <label for="single-player-count">參戰陣營總數（玩家 A ＋ 電腦 AI）</label>
+                <span id="single-count-badge" class="field-value-badge">4 陣營 (A~D)</span>
+              </div>
+              <input
+                id="single-player-count"
+                type="range"
+                min="2"
+                max="30"
+                value="4"
+              />
+              <div class="preset-chips" id="single-presets">
+                <button type="button" class="chip-btn" data-count="2">2 人對決</button>
+                <button type="button" class="chip-btn active" data-count="4">4 人標準</button>
+                <button type="button" class="chip-btn" data-count="8">8 人混戰</button>
+                <button type="button" class="chip-btn" data-count="16">16 人大戰場</button>
+                <button type="button" class="chip-btn" data-count="28">28 人 (A~AB)</button>
+              </div>
+            </div>
+
+            <button id="btn-start-single" class="btn btn-primary" type="button">
+              開始對戰
+            </button>
+          </div>
+
+          <!-- Panel 2: Multiplayer WebSocket Room -->
+          <div id="panel-multi" class="panel-section hidden">
+            <div class="field-group">
+              <div class="field-label-row">
+                <label for="multi-player-count">建立新房間 · 人數上限</label>
+                <span id="multi-count-badge" class="field-value-badge">4 人</span>
+              </div>
+              <input
+                id="multi-player-count"
+                type="range"
+                min="2"
+                max="30"
+                value="4"
+              />
+              <label class="checkbox-row">
+                <input id="multi-ai-fill" type="checkbox" checked />
+                <span>開局時未滿空位由電腦 AI 自動補齊</span>
+              </label>
+              <button id="btn-create-multi" class="btn btn-primary" type="button">
+                建立多人房間
+              </button>
+            </div>
+
+            <div class="divider-line"></div>
+
+            <div class="field-group">
+              <div class="field-label-row">
+                <label for="join-room-input">加入現有房間</label>
+              </div>
+              <div class="input-action-row">
+                <input
+                  id="join-room-input"
+                  class="text-input"
+                  type="text"
+                  maxlength="8"
+                  placeholder="輸入 5 碼房號（例如 K7M4P）"
+                />
+                <button id="btn-join-multi" class="btn btn-secondary" type="button">
+                  加入
+                </button>
+              </div>
+            </div>
+
+            <div class="divider-line"></div>
+
+            <div class="field-group">
+              <div class="field-label-row">
+                <label for="manual-reconnect-input">憑證重連（解除本人離線凍結）</label>
+              </div>
+              <div class="input-action-row">
+                <input
+                  id="manual-reconnect-input"
+                  class="text-input"
+                  type="text"
+                  placeholder="貼上重連碼 ROOM:FACTION:TOKEN"
+                />
+                <button id="btn-manual-reconnect" class="btn btn-secondary" type="button">
+                  重連
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Panel 3: Sandbox Testing Mode -->
+          <div id="panel-sandbox" class="panel-section hidden">
+            <div class="field-group">
+              <div class="field-label-row">
+                <label for="sandbox-player-count">沙盒陣營數量</label>
+                <span id="sandbox-count-badge" class="field-value-badge">3 陣營 (A~C)</span>
+              </div>
+              <input
+                id="sandbox-player-count"
+                type="range"
+                min="2"
+                max="30"
+                value="3"
+              />
+              <label class="checkbox-row">
+                <input id="sandbox-enable-ai" type="checkbox" />
+                <span>預設為 B 之後的陣營開啟 AI（進入後仍可個別切換）</span>
+              </label>
+            </div>
+            <button id="btn-start-sandbox" class="btn btn-primary" type="button">
+              啟動沙盒戰場
+            </button>
+          </div>
+
+          <footer class="controls-hint">
+            <strong>操作說明：</strong>左鍵／單指拖曳以「起點至當前點為直徑」畫圓框選士兵；選中後單擊（左鍵／右鍵／觸控）據點或空地即可派遣。滾輪／雙指可縮放，右鍵拖曳、按住空白鍵拖曳或點擊右下小地圖可平移視角。
+          </footer>
+        </div>
+
+        <!-- Multiplayer Waiting Lobby View -->
+        <div id="lobby-waiting-view" class="panel-section hidden">
+          <div class="lobby-code-box">
+            <div>
+              <div style="font-size: 0.78rem; color: var(--text-secondary);">房間代碼（分享給其他視窗／玩家）</div>
+              <div id="lobby-room-code" class="lobby-code-value">-----</div>
+            </div>
+            <button id="btn-copy-room" class="btn btn-secondary btn-sm" type="button">
+              複製房號
+            </button>
+          </div>
+
+          <div class="field-group">
+            <div class="field-label-row">
+              <span>已加入陣營</span>
+              <span id="lobby-my-faction" class="field-value-badge">你的陣營：A</span>
+            </div>
+            <div id="lobby-slots-list" class="lobby-slots-grid"></div>
+          </div>
+
+          <label id="lobby-ai-toggle-wrap" class="checkbox-row">
+            <input id="lobby-ai-checkbox" type="checkbox" checked />
+            <span>未滿空位由電腦 AI 補齊</span>
+          </label>
+
+          <div style="display: flex; gap: 10px;">
+            <button id="btn-lobby-start" class="btn btn-primary" style="flex: 1;" type="button">
+              開始對局
+            </button>
+            <button id="btn-lobby-leave" class="btn btn-secondary" type="button">
+              離開房間
+            </button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Minimalist In-Game HUD -->
+    <div id="hud-layer" class="hud-layer hidden">
+      <div class="hud-top-left">
+        <div class="hud-card my-faction-bar">
+          <div class="faction-badge">
+            <span id="hud-my-dot" class="faction-dot-lg"></span>
+            <span id="hud-my-code">陣營 A</span>
+          </div>
+          <div class="stat-pair">
+            <span>兵力</span>
+            <strong id="hud-pop-text">0 / 0</strong>
+          </div>
+          <div class="stat-pair">
+            <span>據點</span>
+            <strong id="hud-base-text">0</strong>
+          </div>
+          <div class="stat-pair">
+            <span>時間</span>
+            <strong id="hud-time-text">00:00</strong>
+          </div>
+          <div id="hud-selected-wrap" class="selection-indicator hidden">
+            <span>· 已選 <strong id="hud-selected-count">0</strong></span>
+            <button id="btn-clear-selection" class="btn btn-secondary btn-sm" style="padding: 2px 8px; font-size: 0.74rem;" type="button">
+              取消
+            </button>
+          </div>
+        </div>
+
+        <div class="hud-card">
+          <div id="hud-factions-strip" class="factions-strip"></div>
+        </div>
+
+        <div id="hud-my-cards-card" class="hud-card hidden">
+          <div id="hud-my-cards-strip" class="my-cards-strip"></div>
+        </div>
+      </div>
+
+      <div class="hud-top-right">
+        <button id="btn-pan-mode" class="hud-icon-btn" type="button" title="切換單指平移或圓形框選">
+          模式：框選
+        </button>
+        <button id="btn-fit-map" class="hud-icon-btn" type="button" title="一鍵全覽戰場 (F)">
+          全覽
+        </button>
+        <button id="btn-zoom-in" class="hud-icon-btn" type="button" title="放大視角">
+          ＋
+        </button>
+        <button id="btn-zoom-out" class="hud-icon-btn" type="button" title="縮小視角">
+          －
+        </button>
+        <button id="btn-copy-reconnect" class="hud-icon-btn" type="button" title="複製本人專屬重連碼">
+          重連碼
+        </button>
+        <button id="btn-sim-disconnect" class="hud-icon-btn" type="button" title="模擬斷線凍結">
+          模擬離線
+        </button>
+        <button id="btn-leave-match" class="hud-icon-btn" type="button">
+          主選單
+        </button>
+      </div>
+
+      <!-- Enemy Faction Cards Popover (Shown on clicking enemy base while unselected) -->
+      <div id="enemy-cards-popover" class="hud-card enemy-cards-popover hidden" role="region" aria-label="敵方陣營卡牌資訊">
+        <div class="enemy-popover-header">
+          <div class="faction-badge">
+            <span id="enemy-popover-dot" class="faction-dot-lg"></span>
+            <span id="enemy-popover-title">敵方陣營</span>
+          </div>
+          <button id="btn-close-enemy-popover" class="btn btn-secondary btn-sm" style="padding: 2px 8px; font-size: 0.74rem;" type="button">
+            關閉
+          </button>
+        </div>
+        <div id="enemy-popover-list" class="enemy-popover-list"></div>
+      </div>
+
+      <!-- Sandbox Faction Switcher & Freeze Tester (Visible only in SANDBOX mode) -->
+      <div id="sandbox-bar" class="hud-card sandbox-bar hidden">
+        <span class="sandbox-label">沙盒操控陣營：</span>
+        <div id="sandbox-faction-buttons" class="sandbox-factions"></div>
+        <button id="btn-sb-toggle-ai" class="btn btn-secondary btn-sm" type="button">
+          AI：關
+        </button>
+        <button id="btn-sb-freeze" class="btn btn-secondary btn-sm" type="button">
+          設為離線凍結
+        </button>
+      </div>
+
+      <!-- Post-Match Inspect Banner (Shown after clicking Stay on Battlefield) -->
+      <div id="gameover-banner" class="hud-card gameover-banner hidden">
+        <span id="gameover-banner-text">對局已結束</span>
+        <button id="btn-reopen-results" class="btn btn-secondary btn-sm" type="button">
+          查看結算
+        </button>
+        <button id="btn-banner-exit" class="btn btn-primary btn-sm" type="button">
+          返回主選單
+        </button>
+      </div>
+
+      <!-- Bottom-Right Interactive Minimap -->
+      <div class="minimap-container">
+        <canvas id="minimap-canvas" width="168" height="140"></canvas>
+      </div>
+    </div>
+
+    <!-- Pre-Battle 8-Choose-3 Card Draft Overlay -->
+    <div id="draft-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <section class="draft-shell">
+        <header class="draft-header">
+          <div>
+            <h2 id="draft-title">開局戰略選卡（8 選 3）</h2>
+            <p id="draft-subtitle" class="menu-subtitle">
+              從隨機抽出的 8 張卡牌中選擇 3 張，選定後鎖定至本局結束。
+            </p>
+          </div>
+          <div id="draft-counter-badge" class="field-value-badge">已選 0 / 3</div>
+        </header>
+
+        <div id="draft-cards-grid" class="draft-cards-grid"></div>
+
+        <footer class="draft-footer">
+          <span id="draft-status-text" class="draft-status-text">請選擇 3 張卡牌</span>
+          <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <button id="btn-draft-auto-all" class="btn btn-secondary hidden" type="button">
+              沙盒：全部隨機選完開戰
+            </button>
+            <button id="btn-draft-confirm" class="btn btn-primary" type="button" disabled>
+              確認鎖定並開戰
+            </button>
+          </div>
+        </footer>
+      </section>
+    </div>
+
+    <!-- Modal for Victory / Elimination / Simulated Offline Reconnect -->
+    <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="modal-card">
+        <h2 id="modal-title">對局結束</h2>
+        <p id="modal-desc"></p>
+        <div id="modal-results-wrap" class="modal-results-wrap hidden"></div>
+        <div id="modal-actions" class="modal-actions"></div>
+      </div>
+    </div>
+
+    <div id="toast-msg" class="toast-msg hidden"></div>
+
+    <script type="module" src="/client.js"></script>
+  </body>
+</html>
