@@ -63,6 +63,7 @@ const state = {
     active: false,
     mode: null, // 'SELECT' | 'PAN'
     pointerId: null,
+    pointerType: 'mouse',
     button: 0,
     startScreenX: 0,
     startScreenY: 0,
@@ -79,6 +80,8 @@ const state = {
   activeTouches: new Map(), // pointerId -> { x, y }
   pinchPrevDist: null,
   pinchPrevMid: null,
+  pinchGestureOccurred: false,
+  minimapCollapsed: false,
 
   // Camera transform: screen = (world - cam) * zoom + screenCenter
   camera: {
@@ -95,6 +98,23 @@ const state = {
   shockwaveVisuals: [], // Array of { x, y, radius, maxRadius, color, alpha }
   modalDismissedForGameOver: false,
 };
+
+function resetPointerState() {
+  state.pointer.active = false;
+  state.pointer.isDragging = false;
+  state.activeTouches.clear();
+  state.pinchPrevDist = null;
+  state.pinchPrevMid = null;
+  state.pinchGestureOccurred = false;
+  if (!state.panToolActive && !state.spacePressed) {
+    canvas.classList.remove('panning');
+  }
+}
+
+window.addEventListener('blur', resetPointerState);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) resetPointerState();
+});
 
 // ---------------------------------------------------------------------------
 // Toast & Modal Helpers
@@ -117,6 +137,7 @@ function formatMatchTime(totalSeconds) {
 }
 
 function showModal({ title, description, resultsHtml = '', wide = false, buttons }) {
+  resetPointerState();
   const modalCard = modalBackdrop.querySelector('.modal-card');
   const resultsWrap = document.getElementById('modal-results-wrap');
   modalTitle.textContent = title;
@@ -665,15 +686,10 @@ function handleServerMessage(msg) {
       hideModal();
       menuOverlay.classList.add('hidden');
       hudLayer.classList.remove('hidden');
-      if (state.mode === 'SANDBOX') {
-        sandboxBar.classList.remove('hidden');
-        document.getElementById('btn-copy-reconnect').classList.add('hidden');
-        document.getElementById('btn-sim-disconnect').classList.add('hidden');
-      } else {
-        sandboxBar.classList.add('hidden');
-        document.getElementById('btn-copy-reconnect').classList.remove('hidden');
-        document.getElementById('btn-sim-disconnect').classList.remove('hidden');
-      }
+      sandboxBar.classList.toggle('hidden', state.mode !== 'SANDBOX');
+      const isMultiplayer = state.mode === 'MULTIPLAYER';
+      document.getElementById('btn-copy-reconnect')?.classList.toggle('hidden', !isMultiplayer);
+      document.getElementById('btn-sim-disconnect')?.classList.toggle('hidden', !isMultiplayer);
 
       ingestSnapshot(msg.snapshot, true);
       if (msg.type === 'RECONNECT_SUCCESS') {
@@ -775,6 +791,7 @@ function returnToMainMenu(notifyServer = true) {
   } else {
     closeRemoteStream();
   }
+  resetPointerState();
   state.roomId = null;
   state.snapshot = null;
   state.modalDismissedForGameOver = false;
@@ -1220,68 +1237,95 @@ function renderSandboxControls(factions) {
 // ---------------------------------------------------------------------------
 // Coordinate Transforms & Camera Controls (Rule C2)
 // ---------------------------------------------------------------------------
-function resizeCanvas() {
-  const dpr = window.devicePixelRatio || 1;
+const viewport = {
+  left: 0,
+  top: 0,
+  width: window.innerWidth || 1,
+  height: window.innerHeight || 1,
+  scaleX: 1,
+  scaleY: 1,
+};
+
+function syncCanvasViewport() {
   const rect = canvas.getBoundingClientRect();
-  const cssW = Math.max(1, Math.round(rect.width || window.innerWidth));
-  const cssH = Math.max(1, Math.round(rect.height || window.innerHeight));
-  const targetW = Math.floor(cssW * dpr);
-  const targetH = Math.floor(cssH * dpr);
+  const w = rect.width > 0 ? rect.width : window.innerWidth || 1;
+  const h = rect.height > 0 ? rect.height : window.innerHeight || 1;
+  const dpr = Math.min(3, window.devicePixelRatio || 1);
+  const targetW = Math.max(1, Math.round(w * dpr));
+  const targetH = Math.max(1, Math.round(h * dpr));
   if (canvas.width !== targetW || canvas.height !== targetH) {
     canvas.width = targetW;
     canvas.height = targetH;
   }
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  viewport.left = rect.left;
+  viewport.top = rect.top;
+  viewport.width = w;
+  viewport.height = h;
+  viewport.scaleX = canvas.width / w;
+  viewport.scaleY = canvas.height / h;
+  return viewport;
+}
+
+function resizeCanvas() {
+  const vp = syncCanvasViewport();
+  ctx.setTransform(vp.scaleX, 0, 0, vp.scaleY, 0, 0);
 }
 window.addEventListener('resize', resizeCanvas);
-window.addEventListener('orientationchange', () => setTimeout(resizeCanvas, 80));
+window.addEventListener('orientationchange', () => {
+  setTimeout(resizeCanvas, 60);
+  setTimeout(resizeCanvas, 220);
+});
 window.visualViewport?.addEventListener('resize', resizeCanvas);
+window.visualViewport?.addEventListener('scroll', resizeCanvas);
 resizeCanvas();
 
 function screenToWorld(sx, sy) {
-  const rect = canvas.getBoundingClientRect();
-  const w = rect.width || window.innerWidth;
-  const h = rect.height || window.innerHeight;
-  const cx = w / 2;
-  const cy = h / 2;
+  const vp = syncCanvasViewport();
+  const cx = vp.width / 2;
+  const cy = vp.height / 2;
   return {
-    x: (sx - rect.left - cx) / state.camera.zoom + state.camera.x,
-    y: (sy - rect.top - cy) / state.camera.zoom + state.camera.y,
+    x: (sx - vp.left - cx) / state.camera.zoom + state.camera.x,
+    y: (sy - vp.top - cy) / state.camera.zoom + state.camera.y,
   };
 }
 
 function worldToScreen(wx, wy) {
-  const rect = canvas.getBoundingClientRect();
-  const w = rect.width || window.innerWidth;
-  const h = rect.height || window.innerHeight;
-  const cx = w / 2;
-  const cy = h / 2;
+  const vp = syncCanvasViewport();
+  const cx = vp.width / 2;
+  const cy = vp.height / 2;
   return {
-    x: (wx - state.camera.x) * state.camera.zoom + cx + rect.left,
-    y: (wy - state.camera.y) * state.camera.zoom + cy + rect.top,
+    x: (wx - state.camera.x) * state.camera.zoom + cx + vp.left,
+    y: (wy - state.camera.y) * state.camera.zoom + cy + vp.top,
   };
 }
 
 function clampCamera() {
   if (!state.snapshot) return;
-  const pad = 120;
+  const pad = 160;
   state.camera.x = Math.max(-pad, Math.min(state.snapshot.mapWidth + pad, state.camera.x));
   state.camera.y = Math.max(-pad, Math.min(state.snapshot.mapHeight + pad, state.camera.y));
 }
 
 function fitMapToScreen() {
   if (!state.snapshot) return;
+  const vp = syncCanvasViewport();
   const w = state.snapshot.mapWidth;
   const h = state.snapshot.mapHeight;
-  const padX = 70;
-  const padY = 110;
-  const availW = Math.max(240, window.innerWidth - padX * 2);
-  const availH = Math.max(200, window.innerHeight - padY * 2);
+  const isMobile = vp.width <= 820;
+  const isShortLandscape = vp.height <= 500;
+  const padX = isShortLandscape ? 28 : isMobile ? 16 : 64;
+  const padYTop = isShortLandscape ? 68 : isMobile ? 116 : 92;
+  const padYBottom = isShortLandscape ? 44 : isMobile ? 96 : 70;
+
+  const availW = Math.max(140, vp.width - padX * 2);
+  const availH = Math.max(120, vp.height - padYTop - padYBottom);
   const fitZoom = Math.min(availW / w, availH / h);
-  state.camera.minZoom = Math.min(0.18, fitZoom * 0.75);
-  state.camera.zoom = Math.max(state.camera.minZoom, Math.min(1.4, fitZoom));
+  state.camera.minZoom = Math.min(0.16, fitZoom * 0.72);
+  state.camera.zoom = Math.max(state.camera.minZoom, Math.min(1.5, fitZoom));
   state.camera.x = w / 2;
-  state.camera.y = h / 2;
+  // Center map vertically in the open playfield between top HUD and bottom minimap/bar
+  state.camera.y = h / 2 - (padYTop - padYBottom) / (2 * state.camera.zoom);
+  clampCamera();
 }
 
 function zoomAtScreenPoint(factor, sx, sy) {
@@ -1309,31 +1353,38 @@ function computeLiveDiameterSelection(x1, y1, x2, y2) {
   for (const [id, rs] of state.renderSoldiers.entries()) {
     if (rs.factionId !== state.myFactionId || rs.stateCode === 3) continue;
     const d = Math.hypot(rs.x - cx, rs.y - cy);
-    if (d <= radius + GAME_CONFIG.SOLDIER_RADIUS * 0.35) {
+    if (d <= radius + GAME_CONFIG.SOLDIER_RADIUS * 0.45) {
       ids.add(id);
     }
   }
   return ids;
 }
 
-function findBaseAtWorldPoint(wx, wy) {
+function findBaseAtWorldPoint(wx, wy, isTouch = false) {
   if (!state.snapshot) return null;
+  const screenPad = isTouch ? 16 : 6;
+  const extraPad = Math.min(isTouch ? 26 : 12, Math.max(4, screenPad / state.camera.zoom));
+  let bestBase = null;
+  let bestSurfaceDist = Infinity;
+
   for (const b of state.snapshot.bases) {
-    const hitR = b.effectiveRadius + 4;
-    if (Math.hypot(wx - b.x, wy - b.y) <= hitR) {
-      return b;
+    const dist = Math.hypot(wx - b.x, wy - b.y);
+    const surfaceDist = dist - b.effectiveRadius;
+    if (dist <= b.effectiveRadius + extraPad && surfaceDist < bestSurfaceDist) {
+      bestSurfaceDist = surfaceDist;
+      bestBase = b;
     }
   }
-  return null;
+  return bestBase;
 }
 
-function dispatchSelectedToWorldPoint(wx, wy) {
+function dispatchSelectedToWorldPoint(wx, wy, isTouch = false) {
   if (!state.snapshot || state.selectedIds.size === 0) return false;
   const myFaction = state.factionMap.get(state.myFactionId);
   if (!myFaction || myFaction.eliminated || !myFaction.online) return false;
 
   const soldierIds = Array.from(state.selectedIds);
-  const targetBase = findBaseAtWorldPoint(wx, wy);
+  const targetBase = findBaseAtWorldPoint(wx, wy, isTouch);
 
   if (targetBase) {
     sendWs({
@@ -1390,12 +1441,25 @@ canvas.addEventListener(
 
 canvas.addEventListener('pointerdown', (e) => {
   if (!state.snapshot) return;
-  canvas.setPointerCapture(e.pointerId);
+  try {
+    canvas.setPointerCapture(e.pointerId);
+  } catch {
+    // Ignore if synthetic pointer cannot be captured
+  }
+
+  // By W3C Pointer Events spec, a primary touch or mouse down means no other fingers are active;
+  // clearing prevents leaked ghost touches from falsely triggering 2-finger pinch mode.
+  if (e.pointerType === 'mouse' || e.isPrimary) {
+    state.activeTouches.clear();
+    state.pinchGestureOccurred = false;
+  }
   state.activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
   // Two-finger pinch/pan gesture on touch devices
-  if (state.activeTouches.size === 2) {
+  if (state.activeTouches.size >= 2) {
     state.pointer.active = false;
+    state.pointer.isDragging = false;
+    state.pinchGestureOccurred = true;
     const pts = Array.from(state.activeTouches.values());
     state.pinchPrevDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
     state.pinchPrevMid = {
@@ -1411,6 +1475,7 @@ canvas.addEventListener('pointerdown', (e) => {
 
   state.pointer.active = true;
   state.pointer.pointerId = e.pointerId;
+  state.pointer.pointerType = e.pointerType || 'mouse';
   state.pointer.button = e.button;
   state.pointer.mode = shouldPan ? 'PAN' : 'SELECT';
   state.pointer.startScreenX = e.clientX;
@@ -1433,7 +1498,7 @@ canvas.addEventListener('pointermove', (e) => {
     state.activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
   }
 
-  if (state.activeTouches.size === 2) {
+  if (state.activeTouches.size >= 2) {
     const pts = Array.from(state.activeTouches.values());
     const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
     const mid = {
@@ -1457,7 +1522,21 @@ canvas.addEventListener('pointermove', (e) => {
 
   const dxScreen = e.clientX - state.pointer.startScreenX;
   const dyScreen = e.clientY - state.pointer.startScreenY;
-  if (!state.pointer.isDragging && Math.hypot(dxScreen, dyScreen) > 6) {
+  const isTouch = state.pointer.pointerType === 'touch';
+  const dragThreshold =
+    state.pointer.mode === 'PAN'
+      ? isTouch
+        ? 8
+        : 5
+      : state.selectedIds.size > 0
+        ? isTouch
+          ? 22
+          : 14
+        : isTouch
+          ? 12
+          : 6;
+
+  if (!state.pointer.isDragging && Math.hypot(dxScreen, dyScreen) > dragThreshold) {
     state.pointer.isDragging = true;
   }
 
@@ -1528,10 +1607,30 @@ function finishPointer(e) {
     state.pinchPrevDist = null;
     state.pinchPrevMid = null;
   }
+  if (state.activeTouches.size === 0 && state.pinchGestureOccurred) {
+    state.pinchGestureOccurred = false;
+    state.pointer.active = false;
+    state.pointer.isDragging = false;
+    if (!state.panToolActive && !state.spacePressed) canvas.classList.remove('panning');
+    return;
+  }
+
+  // On system pointercancel (palm rejection, incoming call, gesture edge), abort cleanly without firing orders
+  if (e.type === 'pointercancel') {
+    if (e.pointerId === state.pointer.pointerId) {
+      state.pointer.active = false;
+      state.pointer.isDragging = false;
+      if (!state.panToolActive && !state.spacePressed) canvas.classList.remove('panning');
+    }
+    return;
+  }
 
   if (!state.pointer.active || e.pointerId !== state.pointer.pointerId) return;
-  canvas.classList.remove('panning');
+  if (!state.panToolActive && !state.spacePressed) {
+    canvas.classList.remove('panning');
+  }
 
+  const isTouch = state.pointer.pointerType === 'touch' || e.pointerType === 'touch';
   const worldPt = screenToWorld(e.clientX, e.clientY);
   state.pointer.currWorldX = worldPt.x;
   state.pointer.currWorldY = worldPt.y;
@@ -1552,17 +1651,20 @@ function finishPointer(e) {
       // If soldiers are currently selected, dispatch immediately!
       if (state.selectedIds.size > 0) {
         hideEnemyCardsPopover();
-        dispatchSelectedToWorldPoint(worldPt.x, worldPt.y);
+        dispatchSelectedToWorldPoint(worldPt.x, worldPt.y, isTouch);
       } else {
         // Unselected click: check if clicking an enemy player's base to inspect their chosen cards
-        const clickedBase = findBaseAtWorldPoint(worldPt.x, worldPt.y);
+        const clickedBase = findBaseAtWorldPoint(worldPt.x, worldPt.y, isTouch);
         if (clickedBase && clickedBase.ownerId && clickedBase.ownerId !== state.myFactionId) {
           showEnemyCardsPopover(clickedBase.ownerId);
         } else {
+          const pickRad = isTouch
+            ? Math.min(24, Math.max(9, 15 / state.camera.zoom))
+            : Math.max(7, 8 / state.camera.zoom);
           const quickPick = computeLiveDiameterSelection(
-            worldPt.x - 7,
+            worldPt.x - pickRad,
             worldPt.y,
-            worldPt.x + 7,
+            worldPt.x + pickRad,
             worldPt.y
           );
           if (quickPick.size > 0) {
@@ -1579,23 +1681,25 @@ function finishPointer(e) {
     // Right-click without dragging: if soldiers are selected, dispatch immediately! (Rule C3)
     if (state.selectedIds.size > 0) {
       hideEnemyCardsPopover();
-      dispatchSelectedToWorldPoint(worldPt.x, worldPt.y);
+      dispatchSelectedToWorldPoint(worldPt.x, worldPt.y, false);
     }
   }
 
   state.pointer.active = false;
+  state.pointer.isDragging = false;
 }
 
 canvas.addEventListener('pointerup', finishPointer);
 canvas.addEventListener('pointercancel', finishPointer);
 
-// Minimap Click & Drag Navigation
+// Minimap Click & Drag Navigation (supports responsive CSS-scaled minimap dimensions)
 let minimapDragging = false;
 function panCameraFromMinimapEvent(e) {
   if (!state.snapshot) return;
   const rect = minimapCanvas.getBoundingClientRect();
-  const mx = e.clientX - rect.left;
-  const my = e.clientY - rect.top;
+  if (!rect.width || !rect.height) return;
+  const mx = (e.clientX - rect.left) * (minimapCanvas.width / rect.width);
+  const my = (e.clientY - rect.top) * (minimapCanvas.height / rect.height);
   const pad = 8;
   const scale = Math.min(
     (minimapCanvas.width - pad * 2) / state.snapshot.mapWidth,
@@ -1611,13 +1715,20 @@ function panCameraFromMinimapEvent(e) {
 
 minimapCanvas.addEventListener('pointerdown', (e) => {
   minimapDragging = true;
-  minimapCanvas.setPointerCapture(e.pointerId);
+  try {
+    minimapCanvas.setPointerCapture(e.pointerId);
+  } catch {
+    // ignore
+  }
   panCameraFromMinimapEvent(e);
 });
 minimapCanvas.addEventListener('pointermove', (e) => {
   if (minimapDragging) panCameraFromMinimapEvent(e);
 });
 minimapCanvas.addEventListener('pointerup', () => {
+  minimapDragging = false;
+});
+minimapCanvas.addEventListener('pointercancel', () => {
   minimapDragging = false;
 });
 
@@ -1686,8 +1797,11 @@ function renderLoop(now) {
 }
 
 function drawBattlefield(dt) {
-  const viewW = window.innerWidth;
-  const viewH = window.innerHeight;
+  const vp = syncCanvasViewport();
+  const viewW = vp.width;
+  const viewH = vp.height;
+
+  ctx.setTransform(vp.scaleX, 0, 0, vp.scaleY, 0, 0);
 
   // Warm matte off-white background
   ctx.fillStyle = '#EAE7DF';
@@ -1706,7 +1820,7 @@ function drawBattlefield(dt) {
   // Bounded Arena Surface (clean matte sheet, no grid lines!)
   ctx.fillStyle = '#F5F3EE';
   ctx.fillRect(0, 0, snap.mapWidth, snap.mapHeight);
-  ctx.strokeStyle = 'rgba(27, 29, 33, 0.15)';
+  ctx.strokeStyle = 'rgba(27, 29, 33, 0.16)';
   ctx.lineWidth = 1.5 / zoom;
   ctx.strokeRect(0, 0, snap.mapWidth, snap.mapHeight);
 
@@ -1731,20 +1845,24 @@ function drawBattlefield(dt) {
     const fillColor = owner ? owner.color : GAME_CONFIG.NEUTRAL_COLOR;
     const isFrozen = owner ? !owner.online && !owner.eliminated : false;
 
-    // 1a. Dashed circles for future upgradeable levels (strictly up to this base's own maxLevel!)
+    // 1a. Crisp dashed circles (虛線, NOT faint dim rings) for future upgradeable levels up to base.maxLevel
     const baseMaxLevel = b.maxLevel ?? GAME_CONFIG.MAX_LEVEL;
     if (b.level < baseMaxLevel) {
       ctx.save();
-      ctx.setLineDash([5, 5]);
-      ctx.lineWidth = 1.25;
+      ctx.lineCap = 'butt';
+      // Scale stroke so dashes stay sharp when zoomed out on mobile without crowding 6-unit ring spacing
+      ctx.lineWidth = Math.min(2.1, Math.max(1.25, 1.45 / zoom));
+      ctx.strokeStyle = owner
+        ? hexWithAlpha(fillColor, 0.84)
+        : 'rgba(64, 70, 82, 0.82)';
       for (let lv = b.level + 1; lv <= baseMaxLevel; lv++) {
         const dashRadius = GAME_CONFIG.LEVELS[lv].radius;
-        // Subtle progressive opacity so immediate next level ring is clearest
-        const stepOffset = lv - b.level;
-        const alpha = Math.max(0.16, 0.4 - (stepOffset - 1) * 0.065);
-        ctx.strokeStyle = owner
-          ? hexWithAlpha(fillColor, alpha + 0.08)
-          : `rgba(55, 60, 70, ${alpha})`;
+        // Exact integer dash count around circumference so dashes stay distinct at all zoom levels
+        // and close seamlessly without an overlapping seam
+        const screenCirc = 2 * Math.PI * dashRadius * zoom;
+        const dashCount = Math.max(8, Math.min(34, Math.round(screenCirc / 9.5)));
+        const periodWorld = (2 * Math.PI * dashRadius) / dashCount;
+        ctx.setLineDash([periodWorld * 0.5, periodWorld * 0.5]);
         ctx.beginPath();
         ctx.arc(b.x, b.y, dashRadius, 0, Math.PI * 2);
         ctx.stroke();
@@ -1971,14 +2089,22 @@ function drawBattlefield(dt) {
     ctx.strokeStyle = hexWithAlpha(myColor, 0.85);
     ctx.stroke();
 
-    // Subtle diameter chord showing start point -> current cursor
+    // Subtle diameter chord showing start point -> current cursor + crisp touch anchor dots
     ctx.setLineDash([4 / zoom, 4 / zoom]);
     ctx.beginPath();
     ctx.moveTo(x1, y1);
     ctx.lineTo(x2, y2);
-    ctx.strokeStyle = hexWithAlpha(myColor, 0.45);
-    ctx.lineWidth = 1.1 / zoom;
+    ctx.strokeStyle = hexWithAlpha(myColor, 0.48);
+    ctx.lineWidth = 1.15 / zoom;
     ctx.stroke();
+
+    ctx.setLineDash([]);
+    const anchorR = 3.2 / zoom;
+    ctx.fillStyle = hexWithAlpha(myColor, 0.9);
+    ctx.beginPath();
+    ctx.arc(x1, y1, anchorR, 0, Math.PI * 2);
+    ctx.arc(x2, y2, anchorR, 0, Math.PI * 2);
+    ctx.fill();
     ctx.restore();
   }
 
@@ -1986,7 +2112,7 @@ function drawBattlefield(dt) {
 }
 
 function drawMinimap() {
-  if (!state.snapshot || hudLayer.classList.contains('hidden')) return;
+  if (!state.snapshot || hudLayer.classList.contains('hidden') || state.minimapCollapsed) return;
   const snap = state.snapshot;
   const mw = minimapCanvas.width;
   const mh = minimapCanvas.height;
@@ -2029,8 +2155,8 @@ function drawMinimap() {
   }
 
   // Draw current camera viewport box
-  const topLeft = screenToWorld(0, 0);
-  const botRight = screenToWorld(window.innerWidth, window.innerHeight);
+  const topLeft = screenToWorld(viewport.left, viewport.top);
+  const botRight = screenToWorld(viewport.left + viewport.width, viewport.top + viewport.height);
   const vx = ox + topLeft.x * scale;
   const vy = oy + topLeft.y * scale;
   const vw = (botRight.x - topLeft.x) * scale;
@@ -2246,11 +2372,20 @@ document.getElementById('btn-fit-map').addEventListener('click', () => {
 });
 
 document.getElementById('btn-zoom-in').addEventListener('click', () => {
-  zoomAtScreenPoint(1.22, window.innerWidth / 2, window.innerHeight / 2);
+  const vp = syncCanvasViewport();
+  zoomAtScreenPoint(1.22, vp.left + vp.width / 2, vp.top + vp.height / 2);
 });
 
 document.getElementById('btn-zoom-out').addEventListener('click', () => {
-  zoomAtScreenPoint(1 / 1.22, window.innerWidth / 2, window.innerHeight / 2);
+  const vp = syncCanvasViewport();
+  zoomAtScreenPoint(1 / 1.22, vp.left + vp.width / 2, vp.top + vp.height / 2);
+});
+
+const toggleMinimapBtn = document.getElementById('btn-toggle-minimap');
+toggleMinimapBtn?.addEventListener('click', () => {
+  state.minimapCollapsed = !state.minimapCollapsed;
+  document.getElementById('minimap-wrap')?.classList.toggle('hidden', state.minimapCollapsed);
+  toggleMinimapBtn.classList.toggle('active', !state.minimapCollapsed);
 });
 
 document.getElementById('btn-copy-reconnect').addEventListener('click', async () => {

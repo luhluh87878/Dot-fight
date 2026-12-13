@@ -2,7 +2,10 @@
 <html lang="zh-Hant">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
     <title>圓點戰略 Dot RTS — 即時戰略對戰</title>
     <meta
       name="description"
@@ -258,63 +261,70 @@
 
     <!-- Minimalist In-Game HUD -->
     <div id="hud-layer" class="hud-layer hidden">
-      <div class="hud-top-left">
-        <div class="hud-card my-faction-bar">
-          <div class="faction-badge">
-            <span id="hud-my-dot" class="faction-dot-lg"></span>
-            <span id="hud-my-code">陣營 A</span>
+      <div class="hud-top-bar">
+        <div class="hud-top-left">
+          <div class="hud-card my-faction-bar">
+            <div class="faction-badge">
+              <span id="hud-my-dot" class="faction-dot-lg"></span>
+              <span id="hud-my-code">陣營 A</span>
+            </div>
+            <div class="stat-pair">
+              <span>兵力</span>
+              <strong id="hud-pop-text">0 / 0</strong>
+            </div>
+            <div class="stat-pair">
+              <span>據點</span>
+              <strong id="hud-base-text">0</strong>
+            </div>
+            <div class="stat-pair">
+              <span>時間</span>
+              <strong id="hud-time-text">00:00</strong>
+            </div>
+            <div id="hud-selected-wrap" class="selection-indicator hidden">
+              <span>· 已選 <strong id="hud-selected-count">0</strong></span>
+              <button id="btn-clear-selection" class="btn btn-secondary btn-xs" type="button">
+                取消
+              </button>
+            </div>
           </div>
-          <div class="stat-pair">
-            <span>兵力</span>
-            <strong id="hud-pop-text">0 / 0</strong>
-          </div>
-          <div class="stat-pair">
-            <span>據點</span>
-            <strong id="hud-base-text">0</strong>
-          </div>
-          <div class="stat-pair">
-            <span>時間</span>
-            <strong id="hud-time-text">00:00</strong>
-          </div>
-          <div id="hud-selected-wrap" class="selection-indicator hidden">
-            <span>· 已選 <strong id="hud-selected-count">0</strong></span>
-            <button id="btn-clear-selection" class="btn btn-secondary btn-sm" style="padding: 2px 8px; font-size: 0.74rem;" type="button">
-              取消
-            </button>
+
+          <div class="hud-sub-strips">
+            <div class="hud-card hud-strip-card">
+              <div id="hud-factions-strip" class="factions-strip"></div>
+            </div>
+
+            <div id="hud-my-cards-card" class="hud-card hud-strip-card hidden">
+              <div id="hud-my-cards-strip" class="my-cards-strip"></div>
+            </div>
           </div>
         </div>
 
-        <div class="hud-card">
-          <div id="hud-factions-strip" class="factions-strip"></div>
+        <div class="hud-top-right">
+          <button id="btn-pan-mode" class="hud-icon-btn" type="button" title="切換單指平移或圓形框選">
+            模式：框選
+          </button>
+          <button id="btn-fit-map" class="hud-icon-btn" type="button" title="一鍵全覽戰場 (F)">
+            全覽
+          </button>
+          <button id="btn-zoom-in" class="hud-icon-btn" type="button" title="放大視角">
+            ＋
+          </button>
+          <button id="btn-zoom-out" class="hud-icon-btn" type="button" title="縮小視角">
+            －
+          </button>
+          <button id="btn-toggle-minimap" class="hud-icon-btn active" type="button" title="顯示或收合小地圖">
+            地圖
+          </button>
+          <button id="btn-copy-reconnect" class="hud-icon-btn" type="button" title="複製本人專屬重連碼">
+            重連碼
+          </button>
+          <button id="btn-sim-disconnect" class="hud-icon-btn" type="button" title="模擬斷線凍結">
+            模擬離線
+          </button>
+          <button id="btn-leave-match" class="hud-icon-btn" type="button">
+            主選單
+          </button>
         </div>
-
-        <div id="hud-my-cards-card" class="hud-card hidden">
-          <div id="hud-my-cards-strip" class="my-cards-strip"></div>
-        </div>
-      </div>
-
-      <div class="hud-top-right">
-        <button id="btn-pan-mode" class="hud-icon-btn" type="button" title="切換單指平移或圓形框選">
-          模式：框選
-        </button>
-        <button id="btn-fit-map" class="hud-icon-btn" type="button" title="一鍵全覽戰場 (F)">
-          全覽
-        </button>
-        <button id="btn-zoom-in" class="hud-icon-btn" type="button" title="放大視角">
-          ＋
-        </button>
-        <button id="btn-zoom-out" class="hud-icon-btn" type="button" title="縮小視角">
-          －
-        </button>
-        <button id="btn-copy-reconnect" class="hud-icon-btn" type="button" title="複製本人專屬重連碼">
-          重連碼
-        </button>
-        <button id="btn-sim-disconnect" class="hud-icon-btn" type="button" title="模擬斷線凍結">
-          模擬離線
-        </button>
-        <button id="btn-leave-match" class="hud-icon-btn" type="button">
-          主選單
-        </button>
       </div>
 
       <!-- Enemy Faction Cards Popover (Shown on clicking enemy base while unselected) -->
@@ -324,23 +334,11 @@
             <span id="enemy-popover-dot" class="faction-dot-lg"></span>
             <span id="enemy-popover-title">敵方陣營</span>
           </div>
-          <button id="btn-close-enemy-popover" class="btn btn-secondary btn-sm" style="padding: 2px 8px; font-size: 0.74rem;" type="button">
+          <button id="btn-close-enemy-popover" class="btn btn-secondary btn-xs" type="button">
             關閉
           </button>
         </div>
         <div id="enemy-popover-list" class="enemy-popover-list"></div>
-      </div>
-
-      <!-- Sandbox Faction Switcher & Freeze Tester (Visible only in SANDBOX mode) -->
-      <div id="sandbox-bar" class="hud-card sandbox-bar hidden">
-        <span class="sandbox-label">沙盒操控陣營：</span>
-        <div id="sandbox-faction-buttons" class="sandbox-factions"></div>
-        <button id="btn-sb-toggle-ai" class="btn btn-secondary btn-sm" type="button">
-          AI：關
-        </button>
-        <button id="btn-sb-freeze" class="btn btn-secondary btn-sm" type="button">
-          設為離線凍結
-        </button>
       </div>
 
       <!-- Post-Match Inspect Banner (Shown after clicking Stay on Battlefield) -->
@@ -354,9 +352,23 @@
         </button>
       </div>
 
-      <!-- Bottom-Right Interactive Minimap -->
-      <div class="minimap-container">
-        <canvas id="minimap-canvas" width="168" height="140"></canvas>
+      <div class="hud-bottom-bar">
+        <!-- Sandbox Faction Switcher & Freeze Tester (Visible only in SANDBOX mode) -->
+        <div id="sandbox-bar" class="hud-card sandbox-bar hidden">
+          <span class="sandbox-label">沙盒：</span>
+          <div id="sandbox-faction-buttons" class="sandbox-factions"></div>
+          <button id="btn-sb-toggle-ai" class="btn btn-secondary btn-xs" type="button">
+            AI：關
+          </button>
+          <button id="btn-sb-freeze" class="btn btn-secondary btn-xs" type="button">
+            設為離線凍結
+          </button>
+        </div>
+
+        <!-- Bottom-Right Interactive Minimap -->
+        <div id="minimap-wrap" class="minimap-container">
+          <canvas id="minimap-canvas" width="168" height="140"></canvas>
+        </div>
       </div>
     </div>
 
