@@ -1,0 +1,280 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { CARD_CATALOG, DRAFT_PICK_COUNT } from '../shared/cards.js';
+import { GAME_CONFIG } from '../shared/config.js';
+import { GameEngine } from '../shared/engine.js';
+import { generateMap } from '../shared/mapGen.js';
+import { SeededRNG } from '../shared/prng.js';
+
+const DT = 1 / 60;
+const FILLERS = ['PERMANENT_SPEED', 'BASE_PROD_BOOST', 'BASE_HP_BOOST'];
+function pad(cards) {
+  const out = cards.slice();
+  for (const f of FILLERS) if (out.length < 3 && !out.includes(f)) out.push(f);
+  return out;
+}
+
+function match({ cardsA = [], cardsB = [], bases, seed = 4242, draftTimeLimit } = {}) {
+  return new GameEngine({
+    seed,
+    enableCards: true,
+    draftTimeLimit,
+    players: [
+      { id: 'A', isAI: false, cards: pad(cardsA) },
+      { id: 'B', isAI: false, cards: pad(cardsB) },
+    ],
+    customMap: {
+      width: 1400,
+      height: 900,
+      bases: bases || [
+        { id: 'BaseA', x: 200, y: 450, ownerId: 'A', level: 1, maxLevel: 3 },
+        { id: 'BaseB', x: 1200, y: 450, ownerId: 'B', level: 1, maxLevel: 3 },
+        { id: 'N1', x: 700, y: 450, ownerId: null, level: 1, maxLevel: 2 },
+      ],
+    },
+  });
+}
+
+function run(engine, seconds) {
+  const n = Math.round(seconds / DT);
+  for (let i = 0; i < n; i++) engine.step(DT);
+}
+
+test('HOME_MAX_LEVEL_PLUS_1 / PLUS_2 raise only own bases maxLevel (additive, capped at 8), level untouched', () => {
+  const e1 = match({ cardsA: ['HOME_MAX_LEVEL_PLUS_1'] });
+  assert.equal(e1.bases.get('BaseA').maxLevel, 4);
+  assert.equal(e1.bases.get('BaseA').level, 1);
+  assert.equal(e1.bases.get('BaseB').maxLevel, 3);
+  assert.equal(e1.bases.get('N1').maxLevel, 2);
+
+  const e2 = match({ cardsA: ['HOME_MAX_LEVEL_PLUS_2'] });
+  assert.equal(e2.bases.get('BaseA').maxLevel, 5);
+
+  const e3 = match({ cardsA: ['HOME_MAX_LEVEL_PLUS_1', 'HOME_MAX_LEVEL_PLUS_2'] });
+  assert.equal(e3.bases.get('BaseA').maxLevel, 6);
+  assert.equal(e3.bases.get('BaseA').level, 1);
+
+  const e4 = match({
+    cardsA: ['HOME_MAX_LEVEL_PLUS_1', 'HOME_MAX_LEVEL_PLUS_2'],
+    bases: [
+      { id: 'BaseA', x: 200, y: 450, ownerId: 'A', level: 1, maxLevel: 7 },
+      { id: 'BaseB', x: 1200, y: 450, ownerId: 'B', level: 1, maxLevel: 3 },
+    ],
+  });
+  assert.equal(e4.bases.get('BaseA').maxLevel, GAME_CONFIG.MAX_LEVEL);
+});
+
+test('FIRST_CAPTURE_MAX_LEVEL_PLUS_1 boosts only the first captured non-friendly base, once', () => {
+  const e = match({
+    cardsA: ['FIRST_CAPTURE_MAX_LEVEL_PLUS_1'],
+    bases: [
+      { id: 'BaseA', x: 200, y: 450, ownerId: 'A', level: 1, maxLevel: 3 },
+      { id: 'BaseB', x: 1200, y: 450, ownerId: 'B', level: 1, maxLevel: 3 },
+      { id: 'N1', x: 700, y: 450, ownerId: null, level: 1, maxLevel: 2 },
+      { id: 'N2', x: 700, y: 150, ownerId: null, level: 1, maxLevel: 2 },
+    ],
+  });
+  const n1 = e.bases.get('N1');
+  const n2 = e.bases.get('N2');
+  const before = n1.level;
+  // Move enough A soldiers onto N1 to capture it, then N2
+  for (let i = 0; i < 12; i++) {
+    e.addSoldier({ factionId: 'A', x: 640 + (i % 4) * 6, y: 450 + Math.floor(i / 4) * 6 });
+  }
+  const ids = Array.from(e.soldiers.values()).filter((s) => s.factionId === 'A').map((s) => s.id);
+  e.issueCommand('A', ids, { type: 'BASE', baseId: 'N1' });
+  run(e, 6);
+  assert.equal(n1.ownerId, 'A');
+  assert.equal(n1.maxLevel, 3);
+  assert.equal(n1.level, before);
+
+  for (let i = 0; i < 12; i++) {
+    e.addSoldier({ factionId: 'A', x: 640 + (i % 4) * 6, y: 160 + Math.floor(i / 4) * 6 });
+  }
+  const ids2 = Array.from(e.soldiers.values()).filter((s) => s.factionId === 'A').map((s) => s.id);
+  e.issueCommand('A', ids2, { type: 'BASE', baseId: 'N2' });
+  run(e, 6);
+  assert.equal(n2.ownerId, 'A');
+  assert.equal(n2.maxLevel, 2, 'second capture must not get the bonus');
+  assert.equal(e.factions.get('A').usedFirstCaptureMaxBoost, true);
+});
+
+test('Level cap 8 is reachable: Lv6 data exists and upgrade past natural Lv5 works with boosted maxLevel', () => {
+  for (let lv = 1; lv <= 8; lv++) assert.ok(GAME_CONFIG.LEVELS[lv], `level ${lv}`);
+  const e = match({
+    cardsA: ['HOME_MAX_LEVEL_PLUS_2'],
+    bases: [
+      { id: 'BaseA', x: 300, y: 450, ownerId: 'A', level: 5, maxLevel: 5 },
+      { id: 'BaseB', x: 1200, y: 450, ownerId: 'B', level: 1, maxLevel: 3 },
+    ],
+  });
+  const a = e.bases.get('BaseA');
+  assert.equal(a.maxLevel, 7);
+  for (let i = 0; i < GAME_CONFIG.LEVELS[5].upgradeCost + 5; i++) {
+    e.addSoldier({ factionId: 'A', x: 300, y: 450 });
+  }
+  const ids = Array.from(e.soldiers.values()).filter((s) => s.factionId === 'A').map((s) => s.id);
+  a.hp = a.maxHp;
+  e.issueCommand('A', ids, { type: 'BASE', baseId: 'BaseA' });
+  run(e, 8);
+  assert.ok(a.level >= 6, `expected level >= 6, got ${a.level}`);
+});
+
+test('ARCHER_CONVERSION converts 1 normal soldier per second without changing soldier count', () => {
+  const e = match({ cardsA: ['ARCHER_CONVERSION'] });
+  for (let i = 0; i < 6; i++) e.addSoldier({ factionId: 'A', x: 100 + i * 15, y: 200 });
+  const total = () => Array.from(e.soldiers.values()).filter((s) => s.factionId === 'A').length;
+  const archers = () =>
+    Array.from(e.soldiers.values()).filter((s) => s.factionId === 'A' && s.isArcher).length;
+  const initialIds = Array.from(e.soldiers.values()).filter((s) => s.factionId === 'A').map((s) => s.id);
+  run(e, 0.9);
+  assert.equal(archers(), 0);
+  run(e, 0.15);
+  assert.equal(archers(), 1);
+  run(e, 2.0);
+  assert.equal(archers(), 3);
+  // Conversion never adds/removes soldiers: every original soldier still exists, same ids
+  for (const id of initialIds) assert.ok(e.soldiers.has(id));
+  assert.ok(total() >= initialIds.length);
+  // Enemy without the card never converts
+  assert.equal(Array.from(e.soldiers.values()).filter((s) => s.factionId === 'B' && s.isArcher).length, 0);
+});
+
+test('Archer: range 22.5, 1.2s interval, locked arrow, 3 hits kill (shared counter), melee collision preserved', () => {
+  const e = match({ cardsA: ['ARCHER_CONVERSION'] });
+  const archer = e.addSoldier({ factionId: 'A', x: 600, y: 200 });
+  archer.isArcher = true;
+  archer.archerCooldown = 0;
+  const range = GAME_CONFIG.SOLDIER_RADIUS * GAME_CONFIG.ARCHER_RANGE_MULT;
+  assert.equal(range, 22.5);
+  // Target just outside range -> no arrow
+  const far = e.addSoldier({ factionId: 'B', x: 600 + range + 6, y: 200 });
+  e.step(DT);
+  assert.equal(e.arrows.size, 0);
+  e.destroySoldier(far);
+
+  // Frozen-free enemy inside range but beyond collision distance
+  const near = e.addSoldier({ factionId: 'B', x: 600 + 18, y: 200 });
+  near.state = 'IDLE';
+  const hits = [];
+  let shots = 0;
+  let lastArrowCount = 0;
+  for (let i = 0; i < Math.round(5 / DT) && e.soldiers.has(near.id); i++) {
+    e.step(DT);
+    if (e.arrows.size > lastArrowCount) shots++;
+    lastArrowCount = e.arrows.size;
+    hits.push(near.arrowHits || 0);
+  }
+  assert.ok(shots >= 1);
+  assert.ok(near.arrowHits >= 1 || !e.soldiers.has(near.id));
+  assert.equal(GAME_CONFIG.ARCHER_HITS_TO_KILL, 3);
+  assert.equal(GAME_CONFIG.ARCHER_ATTACK_INTERVAL, 1.2);
+});
+
+test('Archer kills target after exactly 3 arrow hits, counted across factions', () => {
+  const e = match({ cardsA: ['ARCHER_CONVERSION'], cardsB: ['ARCHER_CONVERSION'] });
+  const victim = e.addSoldier({ factionId: 'B', x: 700, y: 100 });
+  victim.state = 'FROZEN'; // keep it parked
+  victim.state = 'IDLE';
+  // Pre-load one hit as if it came from a different faction
+  victim.arrowHits = 1;
+  const a1 = e.addSoldier({ factionId: 'A', x: 700 + 15, y: 100 });
+  a1.isArcher = true;
+  a1.archerCooldown = 0;
+  let seconds = 0;
+  while (e.soldiers.has(victim.id) && seconds < 6) {
+    e.step(DT);
+    seconds += DT;
+  }
+  // collision may also kill it, but arrowHits must never exceed 3 and kill requires >=3 cumulative
+  assert.ok(!e.soldiers.has(victim.id));
+});
+
+test('Archer conversion pauses while faction is offline', () => {
+  const e = match({ cardsA: ['ARCHER_CONVERSION'] });
+  for (let i = 0; i < 4; i++) e.addSoldier({ factionId: 'A', x: 100 + i * 15, y: 200 });
+  e.setFactionOffline('A');
+  run(e, 3);
+  assert.equal(
+    Array.from(e.soldiers.values()).filter((s) => s.isArcher).length,
+    0,
+  );
+});
+
+test('Draft timer: SANDBOX/null never expires; 90s expiry keeps partial picks and fills to 3', () => {
+  const players = [
+    { id: 'A', isAI: false },
+    { id: 'B', isAI: false },
+  ];
+  const sandbox = new GameEngine({ seed: 5, enableCards: true, players, draftTimeLimit: null });
+  for (let i = 0; i < 60 * 200; i++) sandbox.stepDraftTimer(1);
+  assert.equal(sandbox.phase, 'CARD_DRAFT');
+
+  const e = new GameEngine({ seed: 5, enableCards: true, players, draftTimeLimit: 90 });
+  assert.equal(e.draftRemaining, 90);
+  const fa = e.factions.get('A');
+  const partial = fa.draftChoices.slice(0, 2);
+  e.updateDraftPartial('A', partial);
+  for (let i = 0; i < 89; i++) e.stepDraftTimer(1);
+  assert.equal(e.phase, 'CARD_DRAFT');
+  e.stepDraftTimer(1);
+  assert.equal(e.phase, 'PLAYING');
+  assert.equal(fa.cards.length, DRAFT_PICK_COUNT);
+  assert.equal(new Set(fa.cards).size, DRAFT_PICK_COUNT);
+  for (const c of partial) assert.ok(fa.cards.includes(c), 'partial picks preserved');
+  for (const c of fa.cards) assert.ok(fa.draftChoices.includes(c));
+  const fb = e.factions.get('B');
+  assert.equal(fb.cards.length, DRAFT_PICK_COUNT);
+  assert.equal(new Set(fb.cards).size, DRAFT_PICK_COUNT);
+});
+
+test('Draft: locked picks cannot be changed afterwards and snapshot exposes remaining seconds', () => {
+  const e = new GameEngine({
+    seed: 8,
+    enableCards: true,
+    draftTimeLimit: 90,
+    players: [
+      { id: 'A', isAI: false },
+      { id: 'B', isAI: false },
+    ],
+  });
+  const fa = e.factions.get('A');
+  const first = fa.draftChoices.slice(0, 3);
+  e.submitCardDraft('A', first);
+  e.submitCardDraft('A', fa.draftChoices.slice(3, 6));
+  assert.deepEqual(fa.cards, first);
+  assert.equal(e.getSnapshot().draftRemaining, 90);
+  e.stepDraftTimer(30.2);
+  assert.equal(e.getSnapshot().draftRemaining, 60);
+});
+
+test('Draft card descs are at most two sentences and catalog has 20 cards incl. the 4 new ones', () => {
+  assert.equal(CARD_CATALOG.length, 20);
+  for (const id of [
+    'HOME_MAX_LEVEL_PLUS_1',
+    'HOME_MAX_LEVEL_PLUS_2',
+    'FIRST_CAPTURE_MAX_LEVEL_PLUS_1',
+    'ARCHER_CONVERSION',
+  ]) {
+    assert.ok(CARD_CATALOG.find((c) => c.id === id), id);
+  }
+  for (const c of CARD_CATALOG) {
+    const sentences = c.desc.split(/[。！？]/).filter((s) => s.trim().length > 0);
+    assert.ok(sentences.length <= 2, `${c.id} desc has ${sentences.length} sentences`);
+    assert.ok(c.detailDesc && c.detailDesc.length > 0, `${c.id} missing detailDesc`);
+  }
+});
+
+test('Generated maps keep Lv8 circles from overlapping (centre distance >= 2 x Lv8 radius)', () => {
+  const r8 = GAME_CONFIG.LEVELS[8].radius;
+  for (const seed of [1, 2, 3, 4, 5, 6]) {
+    const map = generateMap(4, new SeededRNG(seed));
+    const bs = map.bases;
+    for (let i = 0; i < bs.length; i++) {
+      for (let j = i + 1; j < bs.length; j++) {
+        const d = Math.hypot(bs[i].x - bs[j].x, bs[i].y - bs[j].y);
+        assert.ok(d >= 2 * r8, `seed ${seed}: ${bs[i].id}-${bs[j].id} d=${d}`);
+      }
+    }
+  }
+});

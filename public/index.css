@@ -1503,3 +1503,57 @@ input[type='range'] {
 
 
 
+
+/* Draft countdown badge */
+.draft-timer-badge {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  font-weight: 700;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-dark);
+  color: #FFFFFF;
+  white-space: nowrap;
+}
+.draft-timer-badge.urgent { background: #D93829; }
+
+/* Three-tier rules overlay */
+#rules-overlay { z-index: 80; }
+.rules-shell {
+  width: 100%;
+  max-width: 760px;
+  max-height: calc(100dvh - 24px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--bg-panel-solid);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-modal);
+  padding: 18px 20px;
+  overflow: hidden;
+}
+.rules-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.rules-header h2 { margin: 0; font-size: 1.15rem; }
+.rules-tabs { display: flex; gap: 4px; padding: 3px; background: var(--bg-subtle); border-radius: 10px; }
+.rules-tab {
+  flex: 1; appearance: none; border: 0; background: transparent; cursor: pointer;
+  font-family: inherit; font-size: 0.85rem; font-weight: 600; padding: 8px 6px;
+  border-radius: 8px; color: var(--text-secondary);
+}
+.rules-tab.active { background: var(--accent-dark); color: #FFFFFF; }
+.rules-content {
+  flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch;
+  text-align: left; font-size: 0.86rem; line-height: 1.6; color: var(--text-primary);
+}
+.rules-content h3 { margin: 14px 0 6px; font-size: 0.98rem; }
+.rules-content h3:first-child { margin-top: 0; }
+.rules-content ul { margin: 4px 0 8px; padding-left: 20px; }
+.rules-content table { width: 100%; border-collapse: collapse; font-size: 0.78rem; margin: 6px 0 10px; }
+.rules-content th, .rules-content td { border: 1px solid var(--border-hairline); padding: 4px 6px; text-align: center; }
+.rules-content th { background: #EDEAE1; }
+.rules-content .rule-card-name { font-weight: 700; }
+@media (max-width: 540px) {
+  .rules-shell { padding: 14px 12px; }
+  .rules-content { font-size: 0.82rem; }
+}

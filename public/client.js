@@ -2,6 +2,7 @@ import { AIController } from '/shared/ai.js';
 import { CARD_BY_ID, DRAFT_PICK_COUNT } from '/shared/cards.js';
 import { GAME_CONFIG, getFactionColor, indexToFactionCode } from '/shared/config.js';
 import { GameEngine } from '/shared/engine.js';
+import { initRulesUi } from './rules.js';
 
 // Configurable backend origin for decoupled frontend/backend deployments
 const API_BASE = window.DOT_RTS_API_BASE || '';
@@ -284,6 +285,7 @@ const localHost = {
     this.engine = new GameEngine({
       players,
       enableCards: true,
+      draftTimeLimit: mode === 'SANDBOX' ? null : GAME_CONFIG.DRAFT_TIME_LIMIT,
     });
     this.ai = new AIController(this.engine);
 
@@ -319,6 +321,16 @@ const localHost = {
         }
         return;
       }
+      if (this.engine.phase === 'CARD_DRAFT') {
+        const before = Math.ceil(this.engine.draftRemaining ?? 0);
+        this.engine.stepDraftTimer(dt);
+        if (
+          this.engine.phase !== 'CARD_DRAFT' ||
+          Math.ceil(this.engine.draftRemaining ?? 0) !== before
+        ) {
+          handleServerMessage({ type: 'SNAPSHOT', snapshot: this.engine.getSnapshot() });
+        }
+      }
       if (this.engine.phase === 'PLAYING') {
         this.ai.update(dt);
         this.engine.step(dt);
@@ -337,6 +349,11 @@ const localHost = {
   handleMessage(msg) {
     if (!this.engine) return;
     switch (msg.type) {
+      case 'UPDATE_CARD_DRAFT_PARTIAL': {
+        const acting = this.mode === 'SANDBOX' && msg.factionId ? msg.factionId : 'A';
+        this.engine.updateDraftPartial(acting, msg.cardIds);
+        break;
+      }
       case 'SUBMIT_CARD_DRAFT': {
         const acting = this.mode === 'SANDBOX' && msg.factionId ? msg.factionId : 'A';
         this.engine.submitCardDraft(acting, msg.cardIds);
@@ -843,12 +860,14 @@ function ingestSnapshot(snap, snapPositionsImmediately = false) {
   // Reconcile smooth soldier interpolation state
   const liveIds = new Set();
   for (const tuple of snap.soldiers) {
-    const [id, factionId, x, y, stateCode] = tuple;
+    const [id, factionId, x, y, stateCode, archerFlag] = tuple;
+    const isArcher = archerFlag === 1 || archerFlag === true;
     liveIds.add(id);
     const existing = state.renderSoldiers.get(id);
     if (!existing || snapPositionsImmediately) {
-      state.renderSoldiers.set(id, { x, y, tx: x, ty: y, factionId, stateCode });
+      state.renderSoldiers.set(id, { x, y, tx: x, ty: y, factionId, stateCode, isArcher });
     } else {
+      existing.isArcher = isArcher;
       existing.tx = x;
       existing.ty = y;
       existing.factionId = factionId;
@@ -872,6 +891,7 @@ function ingestSnapshot(snap, snapPositionsImmediately = false) {
   }
 
   // Handle Pre-Battle 8-Choose-3 Card Draft Phase
+  if (snap.phase !== 'CARD_DRAFT') state.draftSelection.clear();
   if (snap.phase === 'CARD_DRAFT') {
     renderDraftOverlay(snap);
   } else {
@@ -1036,6 +1056,19 @@ function renderDraftOverlay(snap) {
     confirmBtn.disabled = state.draftSelection.size !== DRAFT_PICK_COUNT;
   }
 
+  const timerBadge = document.getElementById('draft-timer-badge');
+  if (timerBadge) {
+    if (snap.draftRemaining === null || snap.draftRemaining === undefined) {
+      timerBadge.classList.add('hidden');
+    } else {
+      timerBadge.classList.remove('hidden');
+      timerBadge.textContent = draftFaction.draftReady
+        ? '已鎖定'
+        : `剩餘 ${snap.draftRemaining} 秒`;
+      timerBadge.classList.toggle('urgent', snap.draftRemaining <= 10 && !draftFaction.draftReady);
+    }
+  }
+
   const sig = `${draftFaction.id}|${draftFaction.draftReady}|${Array.from(state.draftSelection).sort().join(',')}|${(draftFaction.draftChoices || []).join(',')}`;
   if (sig === lastDraftSig) return;
   lastDraftSig = sig;
@@ -1071,6 +1104,11 @@ function renderDraftOverlay(snap) {
         showToast(`最多只能選擇 ${DRAFT_PICK_COUNT} 張卡牌`);
         return;
       }
+      sendWs({
+        type: 'UPDATE_CARD_DRAFT_PARTIAL',
+        factionId: draftFaction.id,
+        cardIds: Array.from(state.draftSelection),
+      });
       renderDraftOverlay(state.snapshot);
     });
     grid.appendChild(btn);
@@ -1136,7 +1174,7 @@ function updateHud() {
           if (!c) continue;
           const chip = document.createElement('span');
           chip.className = 'held-card-chip';
-          chip.title = c.desc;
+          chip.title = c.detailDesc || c.desc;
           chip.textContent = c.name;
           cardsStrip.appendChild(chip);
         }
@@ -1588,7 +1626,7 @@ function showEnemyCardsPopover(factionId) {
           <span>${card.name}</span>
           <span class="enemy-card-row-cat">${card.category} · ${card.triggerLabel}</span>
         </div>
-        <div class="enemy-card-row-desc">${card.desc}</div>
+        <div class="enemy-card-row-desc">${card.detailDesc || card.desc}</div>
       `;
       list.appendChild(row);
     }
@@ -1817,6 +1855,14 @@ function drawBattlefield(dt) {
   ctx.scale(zoom, zoom);
   ctx.translate(-state.camera.x, -state.camera.y);
 
+  // Visible world rectangle (with margin) for viewport culling
+  const cullMargin = 40;
+  const vLeft = state.camera.x - viewW / 2 / zoom - cullMargin;
+  const vRight = state.camera.x + viewW / 2 / zoom + cullMargin;
+  const vTop = state.camera.y - viewH / 2 / zoom - cullMargin;
+  const vBottom = state.camera.y + viewH / 2 / zoom + cullMargin;
+  const inView = (x, y) => x >= vLeft && x <= vRight && y >= vTop && y <= vBottom;
+
   // Bounded Arena Surface (clean matte sheet, no grid lines!)
   ctx.fillStyle = '#F5F3EE';
   ctx.fillRect(0, 0, snap.mapWidth, snap.mapHeight);
@@ -2000,6 +2046,7 @@ function drawBattlefield(dt) {
   // 3. Draw Soldier Dots
   const sRad = GAME_CONFIG.SOLDIER_RADIUS;
   for (const [id, rs] of state.renderSoldiers.entries()) {
+    if (!inView(rs.x, rs.y)) continue;
     const f = state.factionMap.get(rs.factionId);
     const color = f ? f.color : '#555555';
     const isSelected = previewIds ? previewIds.has(id) : state.selectedIds.has(id);
@@ -2025,6 +2072,20 @@ function drawBattlefield(dt) {
       ctx.arc(rs.x, rs.y, 1.5, 0, Math.PI * 2);
       ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
       ctx.fill();
+    } else if (rs.isArcher) {
+      // Archer marker: small white arrow glyph inside the dot
+      const a = sRad * 0.6;
+      ctx.beginPath();
+      ctx.moveTo(rs.x - a, rs.y);
+      ctx.lineTo(rs.x + a, rs.y);
+      ctx.moveTo(rs.x + a * 0.1, rs.y - a * 0.7);
+      ctx.lineTo(rs.x + a, rs.y);
+      ctx.lineTo(rs.x + a * 0.1, rs.y + a * 0.7);
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 1.1;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.stroke();
     }
   }
 
@@ -2060,11 +2121,60 @@ function drawBattlefield(dt) {
   if (Array.isArray(snap.bullets)) {
     for (const tuple of snap.bullets) {
       const [, fId, bx, by] = tuple;
+      if (!inView(bx, by)) continue;
       const f = state.factionMap.get(fId);
       ctx.beginPath();
       ctx.arc(bx, by, GAME_CONFIG.GUN_BULLET_RADIUS, 0, Math.PI * 2);
       ctx.fillStyle = f ? f.color : '#1B1D21';
       ctx.fill();
+    }
+  }
+
+  // 3.6. Archer arrows (tiny fast dots)
+  if (Array.isArray(snap.arrows)) {
+    for (const tuple of snap.arrows) {
+      const [, fId, ax, ay] = tuple;
+      if (!inView(ax, ay)) continue;
+      const f = state.factionMap.get(fId);
+      ctx.beginPath();
+      ctx.arc(ax, ay, GAME_CONFIG.ARCHER_ARROW_RADIUS, 0, Math.PI * 2);
+      ctx.fillStyle = f ? f.color : '#1B1D21';
+      ctx.fill();
+      ctx.lineWidth = 0.6;
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.stroke();
+    }
+  }
+
+  // 3.7. Battle-start big arrow above own bases (visual only, first 3 seconds)
+  if (snap.phase === 'PLAYING' && snap.time <= GAME_CONFIG.START_ARROW_DURATION) {
+    const left = GAME_CONFIG.START_ARROW_DURATION - snap.time;
+    const fade = Math.min(1, left / 0.6);
+    const bob = Math.sin(performance.now() / 160) * 7;
+    const myColor = state.factionMap.get(state.myFactionId)?.color || '#1B1D21';
+    for (const b of snap.bases) {
+      if (b.ownerId !== state.myFactionId) continue;
+      const br = b.effectiveRadius || b.radius || 30;
+      const tipY = b.y - br - 10 + bob;
+      const w = 22;
+      const h = 30;
+      ctx.save();
+      ctx.globalAlpha = fade;
+      ctx.beginPath();
+      ctx.moveTo(b.x, tipY);
+      ctx.lineTo(b.x - w, tipY - h * 0.55);
+      ctx.lineTo(b.x - w * 0.45, tipY - h * 0.55);
+      ctx.lineTo(b.x - w * 0.45, tipY - h * 1.5);
+      ctx.lineTo(b.x + w * 0.45, tipY - h * 1.5);
+      ctx.lineTo(b.x + w * 0.45, tipY - h * 0.55);
+      ctx.lineTo(b.x + w, tipY - h * 0.55);
+      ctx.closePath();
+      ctx.fillStyle = myColor;
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.stroke();
+      ctx.restore();
     }
   }
 
@@ -2439,5 +2549,6 @@ document.getElementById('btn-sb-freeze').addEventListener('click', () => {
 
 // Initialize
 refreshSavedBanner();
+initRulesUi();
 initGoogleAuth();
 requestAnimationFrame(renderLoop);

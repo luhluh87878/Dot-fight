@@ -350,9 +350,11 @@ class Room {
       seed: this.seed,
       players: playerDefs,
       enableCards: true,
+      draftTimeLimit: this.mode === 'SANDBOX' ? null : GAME_CONFIG.DRAFT_TIME_LIMIT,
     });
     this.aiController = new AIController(this.engine);
     this.status = 'PLAYING';
+    let lastBroadcastDraftSec = this.engine.draftRemaining;
 
     const notified = new Set();
     for (const s of this.slots) {
@@ -393,7 +395,21 @@ class Room {
         }
         return;
       }
-      if (this.engine.phase === 'PLAYING') {
+      if (this.engine.phase === 'CARD_DRAFT') {
+        const transitioned = this.engine.stepDraftTimer(dt);
+        const curSec =
+          this.engine.draftRemaining !== null ? Math.ceil(this.engine.draftRemaining) : null;
+        if (transitioned || (curSec !== null && curSec !== lastBroadcastDraftSec)) {
+          lastBroadcastDraftSec = curSec;
+          this.broadcast(
+            {
+              type: 'SNAPSHOT',
+              snapshot: this.engine.getSnapshot(),
+            },
+            true
+          );
+        }
+      } else if (this.engine.phase === 'PLAYING') {
         this.aiController.update(dt);
         this.engine.step(dt);
       }
@@ -714,6 +730,16 @@ function handleClientMessage(conn, msg) {
         type: 'SNAPSHOT',
         snapshot: room.engine.getSnapshot(),
       });
+      break;
+    }
+
+    case 'UPDATE_CARD_DRAFT_PARTIAL': {
+      const room = rooms.get(conn.roomId);
+      if (!room || room.status !== 'PLAYING' || !room.engine) return;
+      const actingFaction =
+        room.mode === 'SANDBOX' && msg.factionId ? String(msg.factionId) : conn.factionId;
+      if (!actingFaction) return;
+      room.engine.updateDraftPartial(actingFaction, msg.cardIds);
       break;
     }
 

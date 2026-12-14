@@ -4,7 +4,12 @@
 export const GAME_CONFIG = {
   TICK_RATE: 60,
   SNAPSHOT_RATE: 15,
-  MAX_LEVEL: 5,
+  MAX_LEVEL: 8,
+  MAP_NATURAL_MAX_LEVEL: 5,
+
+  // UI & Draft flow constants
+  DRAFT_TIME_LIMIT: 90, // seconds (Single AI & Multiplayer rooms; Sandbox unlimited)
+  START_ARROW_DURATION: 3.0, // seconds to show home-base indicator arrow at battle start
 
   // Soldier unit parameters
   SOLDIER_RADIUS: 4.5,
@@ -14,6 +19,14 @@ export const GAME_CONFIG = {
   SOLDIER_UPGRADE: 1,
   AUTO_ATTACK_RANGE: 48, // surface-to-surface detection range while IDLE
   SQUARE_FORMATION_SPACING: 13.5,
+
+  // Archer conversion card parameters
+  ARCHER_CONVERT_INTERVAL: 1.0, // convert 1 random normal soldier every 1s
+  ARCHER_RANGE_MULT: 5, // attack range = 5 * SOLDIER_RADIUS (center-to-center: 22.5)
+  ARCHER_ATTACK_INTERVAL: 1.2, // seconds between shots
+  ARCHER_ARROW_SPEED: 480, // fast locked-target arrow speed (world units/sec)
+  ARCHER_ARROW_RADIUS: 2.0,
+  ARCHER_HITS_TO_KILL: 3, // cross-faction shared arrow hit counter threshold
 
   // Tower & Card constants
   CARD_INTERVAL: 60, // 60s interval cards
@@ -47,10 +60,12 @@ export const GAME_CONFIG = {
   RING_SPACING: 12,
   OUTER_RING_OFFSET: 13,
 
-  // Stepped concentric ring counts by level:
+  // Stepped concentric ring counts by level (expandable up to Level 8):
   // Lv 1 -> 1 ring
-  // Lv 2, Lv 3 -> 2 rings (with larger inner ring at Lv 3)
-  // Lv 4, Lv 5 -> 3 rings (with larger inner ring at Lv 5)
+  // Lv 2, Lv 3 -> 2 rings
+  // Lv 4, Lv 5 -> 3 rings (natural map max ceiling = Lv 5)
+  // Lv 6, Lv 7 -> 4 rings (unlocked via max-level boost cards)
+  // Lv 8 -> 5 rings (global ceiling)
   LEVELS: {
     1: {
       radius: 17,
@@ -83,9 +98,30 @@ export const GAME_CONFIG = {
     5: {
       radius: 41,
       maxHp: 50,
-      upgradeCost: 0, // Global ceiling
+      upgradeCost: 42,
       prodInterval: 0.85,
       rings: [24, 30, 36], // 3 rings, capacity = 90 (innermost r = 56)
+    },
+    6: {
+      radius: 47,
+      maxHp: 66,
+      upgradeCost: 54,
+      prodInterval: 0.74,
+      rings: [26, 32, 38, 44], // 4 rings, capacity = 140 (innermost r = 62)
+    },
+    7: {
+      radius: 53,
+      maxHp: 84,
+      upgradeCost: 68,
+      prodInterval: 0.65,
+      rings: [28, 34, 40, 46], // 4 rings, capacity = 148 (innermost r = 68)
+    },
+    8: {
+      radius: 59,
+      maxHp: 105,
+      upgradeCost: 0, // Global ceiling
+      prodInterval: 0.58,
+      rings: [30, 36, 42, 48, 54], // 5 rings, capacity = 210 (innermost r = 74)
     },
   },
 

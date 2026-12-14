@@ -1,5 +1,7 @@
-// Authoritative 16-card catalog, weighted 8-choose-3 drafting, and card parameters.
+// Authoritative 20-card catalog, weighted 8-choose-3 drafting, and card parameters.
 // Shared across Node.js server, unit tests, and browser UI.
+// Note: `desc` is strictly <= 2 concise sentences for the Card Draft UI;
+// `detailDesc` holds the complete technical specification for Rules & inspection views.
 
 export const DRAFT_OFFER_COUNT = 8;
 export const DRAFT_PICK_COUNT = 3;
@@ -11,7 +13,9 @@ export const CARD_CATALOG = [
     category: '召喚',
     triggerLabel: '每 60 秒',
     weight: 10,
-    desc: '開局後每 60 秒於地圖最外圍邊界等距召喚 40 隻待命士兵（可疊加）。',
+    desc: '定期在整張地圖最外圍邊界召喚一圈己方援軍。適合從戰場外圍包夾敵人或補充側翼兵力。',
+    detailDesc:
+      '間隔觸發（開局滿 60 秒首次觸發，之後每 60 秒一次）。沿地圖最外圍邊界固定位置等距召喚 40 隻待命士兵，舊士兵保留並允許重疊；召喚當下無視總兵力上限，出生後計入現存總兵力。',
   },
   {
     id: 'CAPTURE_REWARD',
@@ -19,7 +23,9 @@ export const CARD_CATALOG = [
     category: '召喚',
     triggerLabel: '條件觸發',
     weight: 12,
-    desc: '每次成功佔領任意據點時，於該據點召喚 5 隻士兵（不占用局部生產容量，同據點冷卻 10 秒）。',
+    desc: '每次成功攻佔據點時，立即獲得一批駐守援軍。適合積極擴張並穩固剛奪下的前線據點。',
+    detailDesc:
+      '條件觸發：每次成功佔領任意據點（含灰色中立與敵方據點，重複奪回亦計，同據點冷卻 10 秒），於該據點同心圓兵力環召喚 5 隻士兵；不占用據點局部生產容量，召喚當下無視總兵力上限。',
   },
   {
     id: 'ENEMY_SURROUND_SUMMON',
@@ -27,7 +33,9 @@ export const CARD_CATALOG = [
     category: '召喚',
     triggerLabel: '每 60 秒',
     weight: 9,
-    desc: '每 60 秒隨機選最多 5 個敵方據點，於最大同心圓召喚 min(10, ⌊最大HP/2⌋) 隻士兵。',
+    desc: '定期在多個敵方據點周圍直接召喚包圍部隊發動奇襲。適合打亂敵方後方防線與消耗敵軍駐兵。',
+    detailDesc:
+      '間隔觸發（每 60 秒）：隨機選取最多 5 個敵方玩家據點（不含灰色中立），於其當前等級最大同心圓上平均分布召喚 min(10, ⌊最大HP/2⌋) 隻待命士兵；召喚當下無視總兵力上限。',
   },
   {
     id: 'EXTRA_TROOP_RING',
@@ -35,7 +43,9 @@ export const CARD_CATALOG = [
     category: '召喚',
     triggerLabel: '每 60 秒',
     weight: 11,
-    desc: '每 60 秒隨機選 1 個己方據點，召喚最小圈容量數量的士兵，滿員則入外圈。',
+    desc: '定期為隨機一座己方據點補充一整圈駐軍。適合快速累積主力據點兵力以發動大規模進攻。',
+    detailDesc:
+      '間隔觸發（開局後每 60 秒）：隨機選擇 1 個己方據點，召喚等同於該據點當前最小同心圓容量的士兵；優先填入正常同心圓空位，空位不足時排入額外外圈，召喚當下無視總兵力上限。',
   },
   {
     id: 'ENEMY_CONVERSION',
@@ -43,7 +53,9 @@ export const CARD_CATALOG = [
     category: '召喚',
     triggerLabel: '每 60 秒',
     weight: 8,
-    desc: '每 60 秒隨機選 1 個敵方 ≥2 級據點，將最近最多 10 名駐軍轉化為己方待命士兵。',
+    desc: '定期策反敵方高級據點內的部分駐守士兵歸為己用。適合削弱敵方重兵囤積的核心據點。',
+    detailDesc:
+      '間隔觸發（開局後每 60 秒）：隨機選擇 1 個敵方 2 級以上據點（無合格據點則不生效），將該據點駐軍陣形中距離中心最近最多 10 名敵兵轉化為己方待命士兵，並立即取消其原有指令。',
   },
   {
     id: 'GUN_TOWER',
@@ -52,7 +64,9 @@ export const CARD_CATALOG = [
     triggerLabel: '開局／升級機率',
     weight: 10,
     spawnChance: 0.25,
-    desc: '同據點限 1 座。沿圓邊追蹤 3.5R 內最近敵兵，進入 1.35R 射程後每 0.5 秒發射子彈一擊消滅。',
+    desc: '開局或據點升級時機率生成，會沿據點邊緣移動並射擊靠近的敵兵。適合單點精準攔截敵方進攻部隊。',
+    detailDesc:
+      '開局共用判定 1 次（25%），每次據點升級時該據點獨立判定（25%），同據點最多 1 座且易主時保留。偵測中心 3.5R 內最近敵兵並沿圓邊追蹤，進入自身 1.35R 射程後每 0.5 秒發射子彈一擊消滅敵兵。',
   },
   {
     id: 'SHOCKWAVE_TOWER',
@@ -61,7 +75,9 @@ export const CARD_CATALOG = [
     triggerLabel: '開局／升級機率',
     weight: 10,
     spawnChance: 0.25,
-    desc: '同據點限 1 座。每 1 秒從據點中心發出 2.5R 圓形衝擊波，同陣營累積命中 2 次即消滅敵兵。',
+    desc: '開局或據點升級時機率生成，定期向據點四周釋放範圍衝擊波。適合對抗大群密集衝鋒的敵方士兵。',
+    detailDesc:
+      '開局共用判定 1 次（25%），每次據點升級獨立判定（25%），同據點最多 1 座且易主時保留。每 1.0 秒從據點中心釋放半徑 2.5R 圓形衝擊波，每次命中附加 1 層同陣營永久標記（跨陣營分計），滿 2 層即死亡。',
   },
   {
     id: 'FIRE_TOWER',
@@ -70,7 +86,9 @@ export const CARD_CATALOG = [
     triggerLabel: '開局／升級機率',
     weight: 9,
     spawnChance: 0.22,
-    desc: '同據點限 1 座。沿圓邊朝 2.5R 內敵兵噴射 1/8 圓 3.6R 火焰 2.5s，進出各加 1 標記（2 層死）。',
+    desc: '開局或據點升級時機率生成，朝接近的敵兵持續噴射扇形火焰。適合封鎖據點正面的推進路線。',
+    detailDesc:
+      '開局共用判定 1 次（22%），每次升級獨立判定（22%），同據點最多 1 座且易主時保留。偵測 2.5R 內最近敵兵並噴射 1/8 圓（45°）、半徑 3.6R 扇形火焰 2.5 秒（冷卻 0.5 秒），進入與離開火焰各加 1 層同陣營永久標記，滿 2 層死亡。',
   },
   {
     id: 'SLOW_TOWER',
@@ -79,7 +97,9 @@ export const CARD_CATALOG = [
     triggerLabel: '開局／升級機率',
     weight: 10,
     spawnChance: 0.28,
-    desc: '同據點限 1 座。3.5R 範圍內敵方士兵移速降為 0.7 倍（×0.7），多座不同據點重疊時仍可相乘疊加。',
+    desc: '開局或據點升級時機率生成，大幅降低據點周圍所有敵兵的移動速度。適合拖延敵軍攻勢並搭配其他防禦火力。',
+    detailDesc:
+      '開局共用判定 1 次（28%），每次升級獨立判定（28%），同據點最多 1 座且易主時保留。以據點中心 3.5R 內所有敵兵移速乘以 0.7（多座緩速塔範圍重疊時相乘疊加，離開範圍立即恢復）。',
   },
   {
     id: 'BURST_SPEED',
@@ -87,7 +107,9 @@ export const CARD_CATALOG = [
     category: '士兵',
     triggerLabel: '每 60 秒 · 10 秒',
     weight: 10,
-    desc: '每 60 秒觸發一次，己方全體士兵當前移動速度提升為 4 倍，持續 10 秒。',
+    desc: '定期讓全體己方士兵在短時間內獲得極高移動速度。適合抓準時機發動閃電突襲或緊急回防。',
+    detailDesc:
+      '間隔觸發（開局滿 60 秒首次觸發，每 60 秒一次）：己方所有士兵移動速度提升至當前速度的 4 倍，持續 10 秒後恢復原本速度。',
   },
   {
     id: 'PERMANENT_SPEED',
@@ -95,7 +117,19 @@ export const CARD_CATALOG = [
     category: '士兵',
     triggerLabel: '永久生效',
     weight: 9,
-    desc: '己方所有士兵隨時維持基礎移動速度的 2 倍，整場永久有效。',
+    desc: '整場對局永久提升所有己方士兵的移動速度。適合全面強化支援、搶點與拉打機動性。',
+    detailDesc:
+      '永久生效：從對局開始起，己方所有士兵隨時維持基礎移動速度的 2 倍（可與爆發加速及緩速塔倍率相乘計算）。',
+  },
+  {
+    id: 'ARCHER_CONVERSION',
+    name: '弓兵轉化',
+    category: '士兵',
+    triggerLabel: '每秒轉化 1 名',
+    weight: 9,
+    desc: '每秒自動將一名己方普通士兵轉化為可遠程射擊的弓兵。適合在陣地戰與推進時在碰撞前先削弱敵軍。',
+    detailDesc:
+      '開局起每 1.0 秒隨機將 1 名己方普通士兵轉化為弓兵（小圓點內標示箭頭，不額外增加兵數，保留原行動與一對一碰撞同歸於盡規則）。弓兵每 1.2 秒對自身中心 5 倍士兵半徑（22.5）內最近敵兵發射必中鎖定目標的快箭，士兵累積被任意勢力箭矢命中 3 次即死亡。',
   },
   {
     id: 'BASE_HP_BOOST',
@@ -103,7 +137,9 @@ export const CARD_CATALOG = [
     category: '據點',
     triggerLabel: '永久生效',
     weight: 11,
-    desc: '己方所有據點（含新佔領與升級後）生命值上限提升至原始的 1.2 倍。',
+    desc: '永久提高所有己方據點的生命值上限，讓據點更難被攻陷。適合穩紮穩打的防守反擊打法。',
+    detailDesc:
+      '永久生效：己方所有據點（含新佔領及升級後重新計算）生命值上限提升至該等級原始上限的 1.2 倍（無條件捨去取整）。',
   },
   {
     id: 'BASE_PROD_BOOST',
@@ -111,7 +147,9 @@ export const CARD_CATALOG = [
     category: '據點',
     triggerLabel: '永久生效',
     weight: 11,
-    desc: '己方所有據點士兵生產間隔縮短為原本的 95%（含新佔領與升級後）。',
+    desc: '永久縮短所有己方據點生產士兵所需的時間。適合長期累積兵力優勢與持續施壓。',
+    detailDesc:
+      '永久生效：己方所有據點（含新佔領及升級後）的士兵生產間隔縮短為原本的 95%（×0.95）。',
   },
   {
     id: 'FIRST_NEUTRAL_INSTANT',
@@ -119,7 +157,39 @@ export const CARD_CATALOG = [
     category: '據點',
     triggerLabel: '整場 1 次',
     weight: 10,
-    desc: '整場第一次攻擊灰色中立據點時，僅消耗 1 隻士兵即直接佔領（HP 歸零）。',
+    desc: '整場首次派兵碰觸灰色中立據點時，僅需消耗一隻士兵即可直接佔領。適合開局極速搶下高價值中立據點。',
+    detailDesc:
+      '條件觸發（整場限 1 次）：該玩家整場第 1 支碰觸到灰色中立據點的士兵，只消耗這 1 支即直接令該中立據點 HP 歸零並佔領為己方 0 血據點（同批後續士兵依規則轉為修復）。',
+  },
+  {
+    id: 'HOME_MAX_LEVEL_PLUS_1',
+    name: '開局據點上限 +1',
+    category: '據點',
+    triggerLabel: '開局一次性',
+    weight: 10,
+    desc: '開局時將己方初始據點的最大可升級等級提高 1 級。適合強化主基地後期產能與同心圓駐軍上限。',
+    detailDesc:
+      '開局一次性生效：開局時所有己方據點的最大可升級等級（虛線圈上限）增加 1 級（最高不超過全域上限 8 級，不直接改變據點目前等級；可與「開局據點上限 +2」疊加）。',
+  },
+  {
+    id: 'HOME_MAX_LEVEL_PLUS_2',
+    name: '開局據點上限 +2',
+    category: '據點',
+    triggerLabel: '開局一次性',
+    weight: 8,
+    desc: '開局時將己方初始據點的最大可升級等級大幅提高 2 級。適合打造突破常規等級上限的超級主城。',
+    detailDesc:
+      '開局一次性生效：開局時所有己方據點的最大可升級等級（虛線圈上限）增加 2 級（最高不超過全域上限 8 級，不直接改變據點目前等級；可與「開局據點上限 +1」疊加）。',
+  },
+  {
+    id: 'FIRST_CAPTURE_MAX_LEVEL_PLUS_1',
+    name: '首佔據點上限 +1',
+    category: '據點',
+    triggerLabel: '整場 1 次',
+    weight: 10,
+    desc: '整場第一個成功攻佔的非己方據點，其最大可升級等級提高 1 級。適合將首座搶下的前線或中立據點培養成主力要塞。',
+    detailDesc:
+      '條件觸發（整場限 1 次）：該陣營整場第 1 個成功佔領的非己方勢力據點（包含灰色中立據點與敵方玩家據點），其最大可升級等級增加 1 級（最高 8 級，不改變目前等級，後續佔領不再觸發）。',
   },
   {
     id: 'HALF_RING_START',
@@ -127,7 +197,9 @@ export const CARD_CATALOG = [
     category: '生產',
     triggerLabel: '開局一次性',
     weight: 12,
-    desc: '開局時每個己方據點立即獲得相當於該據點最小圈容量一半的士兵。',
+    desc: '開局時為每座己方據點立即配置半圈初始士兵。適合提早展開第一波中立據點擴張。',
+    detailDesc:
+      '開局一次性觸發：每個己方據點開局立即獲得 ⌊當前最小同心圓容量 / 2⌋ 的駐軍士兵（若與開局整圈補兵同選則直接相加）。',
   },
   {
     id: 'FULL_RING_START',
@@ -135,7 +207,9 @@ export const CARD_CATALOG = [
     category: '生產',
     triggerLabel: '開局一次性',
     weight: 9,
-    desc: '開局時每個己方據點立即獲得相當於該據點最小圈容量的全額士兵（可與半圈疊加）。',
+    desc: '開局時為每座己方據點立即配置滿滿一整圈初始士兵。適合開局強勢搶點或壓制鄰近對手。',
+    detailDesc:
+      '開局一次性觸發：每個己方據點開局立即獲得等同於當前最小同心圓全部容量的駐軍士兵（若與開局半圈補兵同選則直接相加為 1.5 倍最小圈兵力）。',
   },
 ];
 

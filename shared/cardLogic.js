@@ -32,6 +32,27 @@ function angleDiff(a, b) {
  * Called once all players finish their 8-choose-3 card draft.
  */
 export function applyBattleStartCards(engine) {
+  // 0. Apply start-of-battle base maxLevel ceiling boosts (+1 and/or +2, separate additive cards, capped at MAX_LEVEL)
+  for (const f of engine.factions.values()) {
+    const plus1 = f.cards.includes('HOME_MAX_LEVEL_PLUS_1') ? 1 : 0;
+    const plus2 = f.cards.includes('HOME_MAX_LEVEL_PLUS_2') ? 2 : 0;
+    const bonus = plus1 + plus2;
+    if (bonus <= 0) continue;
+
+    for (const base of engine.bases.values()) {
+      if (base.ownerId !== f.id) continue;
+      const prevMax = base.maxLevel;
+      base.maxLevel = Math.min(GAME_CONFIG.MAX_LEVEL, base.maxLevel + bonus);
+      engine.logEvent('CARD_HOME_MAX_LEVEL_BOOST', {
+        factionId: f.id,
+        baseId: base.id,
+        bonus,
+        prevMaxLevel: prevMax,
+        newMaxLevel: base.maxLevel,
+      });
+    }
+  }
+
   // 1. Update base HP ceilings for BASE_HP_BOOST holders (initial bases start at full boosted HP)
   for (const base of engine.bases.values()) {
     if (base.ownerId) {
@@ -412,20 +433,57 @@ function triggerEnemyConversion(engine, factionId) {
   });
 }
 
-function findNearestEnemySoldierWithin(engine, factionId, cx, cy, range) {
+function findNearestEnemySoldierWithin(engine, factionId, cx, cy, range, spatialGrid = null) {
   let best = null;
   let bestDist = range;
   let tied = [];
+  const rangeSq = (range + 1e-3) * (range + 1e-3);
 
-  for (const s of engine.soldiers.values()) {
-    if (s.factionId === factionId) continue;
-    const d = Math.hypot(s.x - cx, s.y - cy);
-    if (d <= bestDist - 1e-4) {
-      bestDist = d;
-      best = s;
-      tied = [s];
-    } else if (Math.abs(d - bestDist) <= 1e-4 && d <= range) {
-      tied.push(s);
+  if (spatialGrid) {
+    const { cells, cols, rows, cellSize } = spatialGrid;
+    const minX = Math.max(0, ((cx - range) / cellSize) | 0);
+    const maxX = Math.min(cols - 1, ((cx + range) / cellSize) | 0);
+    const minY = Math.max(0, ((cy - range) / cellSize) | 0);
+    const maxY = Math.min(rows - 1, ((cy + range) / cellSize) | 0);
+
+    for (let gy = minY; gy <= maxY; gy++) {
+      const rowOff = gy * cols;
+      for (let gx = minX; gx <= maxX; gx++) {
+        const bucket = cells[rowOff + gx];
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i++) {
+          const s = bucket[i];
+          if (s.factionId === factionId || !engine.soldiers.has(s.id)) continue;
+          const dx = s.x - cx;
+          const dy = s.y - cy;
+          const dSq = dx * dx + dy * dy;
+          if (dSq > rangeSq) continue;
+          const d = Math.sqrt(dSq);
+          if (d <= bestDist - 1e-4) {
+            bestDist = d;
+            best = s;
+            tied = [s];
+          } else if (Math.abs(d - bestDist) <= 1e-4 && d <= range) {
+            tied.push(s);
+          }
+        }
+      }
+    }
+  } else {
+    for (const s of engine.soldiers.values()) {
+      if (s.factionId === factionId) continue;
+      const dx = s.x - cx;
+      const dy = s.y - cy;
+      const dSq = dx * dx + dy * dy;
+      if (dSq > rangeSq) continue;
+      const d = Math.sqrt(dSq);
+      if (d <= bestDist - 1e-4) {
+        bestDist = d;
+        best = s;
+        tied = [s];
+      } else if (Math.abs(d - bestDist) <= 1e-4 && d <= range) {
+        tied.push(s);
+      }
     }
   }
 
@@ -452,7 +510,7 @@ function applyTowerMarkAndCheckKill(engine, soldier, markField, attackerFactionI
 /**
  * Advances all towers (GUN, SHOCKWAVE, FIRE) and flying gun-tower bullets.
  */
-export function stepTowersAndBullets(engine, dt) {
+export function stepTowersAndBullets(engine, dt, spatialGrid = null) {
   engine.shockwavePulses = [];
 
   // 1. Update Towers
@@ -483,7 +541,7 @@ export function stepTowersAndBullets(engine, dt) {
       t.cooldownTimer = Math.max(0, t.cooldownTimer - dt);
       const detectRange = rBase * GAME_CONFIG.GUN_TOWER_DETECT_MULT;
       const attackRange = rBase * GAME_CONFIG.GUN_TOWER_ATTACK_MULT;
-      const target = findNearestEnemySoldierWithin(engine, t.ownerId, base.x, base.y, detectRange);
+      const target = findNearestEnemySoldierWithin(engine, t.ownerId, base.x, base.y, detectRange, spatialGrid);
 
       if (target) {
         const targetAngle = Math.atan2(target.y - base.y, target.x - base.x);
@@ -538,8 +596,6 @@ export function stepTowersAndBullets(engine, dt) {
       const detectRange = rBase * GAME_CONFIG.FIRE_TOWER_DETECT_MULT;
       const flameRadius = rBase * GAME_CONFIG.FIRE_TOWER_FLAME_MULT;
       const halfCone = GAME_CONFIG.FIRE_TOWER_CONE_ANGLE / 2;
-      const tx = base.x + Math.cos(t.angle) * rBase;
-      const ty = base.y + Math.sin(t.angle) * rBase;
 
       if (t.fireState === 'COOLDOWN') {
         t.fireTimer -= dt;
@@ -548,7 +604,7 @@ export function stepTowersAndBullets(engine, dt) {
           t.fireTimer = 0;
         }
       } else if (t.fireState === 'IDLE') {
-        const target = findNearestEnemySoldierWithin(engine, t.ownerId, base.x, base.y, detectRange);
+        const target = findNearestEnemySoldierWithin(engine, t.ownerId, base.x, base.y, detectRange, spatialGrid);
         if (target) {
           const targetAngle = Math.atan2(target.y - base.y, target.x - base.x);
           t.angle = rotateAngleTowards(t.angle, targetAngle, GAME_CONFIG.TOWER_ORBIT_SPEED * dt);
@@ -563,10 +619,8 @@ export function stepTowersAndBullets(engine, dt) {
       }
 
       if (t.fireState === 'BURNING') {
-        // Re-check closest enemy inside 2R detectRange (Rule: switch immediately if closer; stop & wait 0.5s if lost)
-        const nearest = findNearestEnemySoldierWithin(engine, t.ownerId, base.x, base.y, detectRange);
+        const nearest = findNearestEnemySoldierWithin(engine, t.ownerId, base.x, base.y, detectRange, spatialGrid);
         if (!nearest) {
-          // Leaving cone due to stop? Trigger exit mark on currently inside survivors
           for (const sId of t.burnedSoldiers) {
             const s = engine.soldiers.get(sId);
             if (s) applyTowerMarkAndCheckKill(engine, s, 'fireMarks', t.ownerId);
@@ -585,7 +639,6 @@ export function stepTowersAndBullets(engine, dt) {
         const nty = base.y + Math.sin(t.angle) * rBase;
         t.fireDir = Math.atan2(nearest.y - nty, nearest.x - ntx);
 
-        // Scan soldiers against the 1/5 circle (72°) cone
         const currentlyInside = new Set();
         for (const s of engine.soldiers.values()) {
           if (s.factionId === t.ownerId) continue;
@@ -624,7 +677,6 @@ export function stepTowersAndBullets(engine, dt) {
 
         t.fireTimer -= dt;
         if (t.fireTimer <= 0) {
-          // Flame cycle ends -> any soldier still inside leaves the flame (+1 mark)
           for (const sId of t.burnedSoldiers) {
             const s = engine.soldiers.get(sId);
             if (s) applyTowerMarkAndCheckKill(engine, s, 'fireMarks', t.ownerId);
@@ -662,12 +714,41 @@ export function stepTowersAndBullets(engine, dt) {
     }
 
     let hitSoldier = null;
-    for (const s of engine.soldiers.values()) {
-      if (s.factionId === b.factionId) continue;
-      const hitDist = s.radius + GAME_CONFIG.GUN_BULLET_RADIUS;
-      if ((s.x - b.x) ** 2 + (s.y - b.y) ** 2 <= hitDist * hitDist) {
-        hitSoldier = s;
-        break;
+    const hitDist = GAME_CONFIG.SOLDIER_RADIUS + GAME_CONFIG.GUN_BULLET_RADIUS;
+    const hitDistSq = hitDist * hitDist;
+
+    if (spatialGrid) {
+      const { cells, cols, rows, cellSize } = spatialGrid;
+      const minX = Math.max(0, ((b.x - hitDist) / cellSize) | 0);
+      const maxX = Math.min(cols - 1, ((b.x + hitDist) / cellSize) | 0);
+      const minY = Math.max(0, ((b.y - hitDist) / cellSize) | 0);
+      const maxY = Math.min(rows - 1, ((b.y + hitDist) / cellSize) | 0);
+      outerBulletSearch: for (let gy = minY; gy <= maxY; gy++) {
+        const rowOff = gy * cols;
+        for (let gx = minX; gx <= maxX; gx++) {
+          const bucket = cells[rowOff + gx];
+          if (!bucket) continue;
+          for (let i = 0; i < bucket.length; i++) {
+            const s = bucket[i];
+            if (s.factionId === b.factionId || !engine.soldiers.has(s.id)) continue;
+            const dx = s.x - b.x;
+            const dy = s.y - b.y;
+            if (dx * dx + dy * dy <= hitDistSq) {
+              hitSoldier = s;
+              break outerBulletSearch;
+            }
+          }
+        }
+      }
+    } else {
+      for (const s of engine.soldiers.values()) {
+        if (s.factionId === b.factionId) continue;
+        const dx = s.x - b.x;
+        const dy = s.y - b.y;
+        if (dx * dx + dy * dy <= hitDistSq) {
+          hitSoldier = s;
+          break;
+        }
       }
     }
 
@@ -679,3 +760,124 @@ export function stepTowersAndBullets(engine, dt) {
     }
   }
 }
+
+/**
+ * Advances ARCHER_CONVERSION 1s conversion timers, archer ranged firing (5 * SOLDIER_RADIUS, 1.2s cooldown),
+ * and fast locked-target arrows (3 shared cross-faction arrow hits -> soldier death).
+ */
+export function stepArchersAndArrows(engine, dt, spatialGrid = null) {
+  // 1. 1-Second Archer Conversion for factions holding ARCHER_CONVERSION
+  const convertFactions = [];
+  for (const f of engine.factions.values()) {
+    if (f.eliminated || !f.online || !f.cards.includes('ARCHER_CONVERSION')) continue;
+    f.archerConvertTimer = (f.archerConvertTimer || 0) + dt;
+    if (f.archerConvertTimer >= GAME_CONFIG.ARCHER_CONVERT_INTERVAL - 1e-9) {
+      convertFactions.push(f);
+    }
+  }
+
+  if (convertFactions.length > 0) {
+    // Partition normal soldiers by faction in one linear pass
+    const normalByFaction = new Map();
+    for (const f of convertFactions) normalByFaction.set(f.id, []);
+    for (const s of engine.soldiers.values()) {
+      if (!s.isArcher && normalByFaction.has(s.factionId)) {
+        normalByFaction.get(s.factionId).push(s);
+      }
+    }
+
+    for (const f of convertFactions) {
+      const pool = normalByFaction.get(f.id);
+      while (f.archerConvertTimer >= GAME_CONFIG.ARCHER_CONVERT_INTERVAL - 1e-9) {
+        f.archerConvertTimer -= GAME_CONFIG.ARCHER_CONVERT_INTERVAL;
+        if (pool && pool.length > 0) {
+          const pickIdx = engine.rng.nextInt(0, pool.length);
+          const picked = pool[pickIdx];
+          pool.splice(pickIdx, 1);
+          // Convert in-place without changing soldier count, garrison slot, state, or movement command!
+          picked.isArcher = true;
+          picked.archerCooldown = 0;
+          engine.logEvent('CARD_ARCHER_CONVERT', {
+            factionId: f.id,
+            soldierId: picked.id,
+          });
+        }
+      }
+    }
+  }
+
+  // 2. Archer Ranged Firing (Radius = 5 * SOLDIER_RADIUS = 22.5, Cooldown = 1.2s)
+  const archerRange = GAME_CONFIG.SOLDIER_RADIUS * GAME_CONFIG.ARCHER_RANGE_MULT;
+  const archers = [];
+  for (const s of engine.soldiers.values()) {
+    if (!s.isArcher || s.state === 'FROZEN') continue;
+    const owner = engine.factions.get(s.factionId);
+    if (!owner || owner.eliminated || !owner.online) continue;
+    archers.push(s);
+  }
+
+  if (archers.length > 1) {
+    engine.rng.shuffle(archers);
+  }
+
+  for (let i = 0; i < archers.length; i++) {
+    const archer = archers[i];
+    if (!engine.soldiers.has(archer.id)) continue;
+    archer.archerCooldown = Math.max(0, (archer.archerCooldown || 0) - dt);
+    if (archer.archerCooldown > 0) continue;
+
+    const target = findNearestEnemySoldierWithin(
+      engine,
+      archer.factionId,
+      archer.x,
+      archer.y,
+      archerRange,
+      spatialGrid
+    );
+    if (target) {
+      archer.archerCooldown = GAME_CONFIG.ARCHER_ATTACK_INTERVAL;
+      engine.arrows.set(`AR${engine.nextArrowId++}`, {
+        factionId: archer.factionId,
+        x: archer.x,
+        y: archer.y,
+        targetId: target.id,
+      });
+    }
+  }
+
+  // 3. Advance Locked-Target Arrows (only hits the target locked at firing; 3 hits across ANY faction -> death)
+  const arrowSpeed = GAME_CONFIG.ARCHER_ARROW_SPEED;
+  for (const [aId, arrow] of engine.arrows.entries()) {
+    const owner = engine.factions.get(arrow.factionId);
+    const target = engine.soldiers.get(arrow.targetId);
+    if (!owner || owner.eliminated || !target || target.factionId === arrow.factionId) {
+      engine.arrows.delete(aId);
+      continue;
+    }
+
+    const dx = target.x - arrow.x;
+    const dy = target.y - arrow.y;
+    const dist = Math.hypot(dx, dy);
+    const maxStep = arrowSpeed * dt;
+
+    if (dist <= maxStep + target.radius * 0.55) {
+      engine.arrows.delete(aId);
+      target.arrowHits = (target.arrowHits || 0) + 1;
+      if (target.arrowHits >= GAME_CONFIG.ARCHER_HITS_TO_KILL) {
+        const victimFaction = target.factionId;
+        engine.destroySoldier(target);
+        engine.updateFactionProduction(victimFaction);
+        engine.logEvent('ARCHER_ARROW_KILL', {
+          attackerFactionId: arrow.factionId,
+          victimSoldierId: target.id,
+          victimFactionId: victimFaction,
+          arrowHits: target.arrowHits,
+        });
+      }
+    } else {
+      arrow.x += (dx / dist) * maxStep;
+      arrow.y += (dy / dist) * maxStep;
+    }
+  }
+}
+

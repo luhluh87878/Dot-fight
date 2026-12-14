@@ -3,6 +3,7 @@ import {
   getSoldierMoveSpeed,
   removeTowersOfFaction,
   rollTowersOnBaseUpgrade,
+  stepArchersAndArrows,
   stepIntervalCards,
   stepTowersAndBullets,
   transferTowersOnBase,
@@ -52,15 +53,23 @@ export class GameEngine {
     this.soldiers = new Map(); // soldierId -> Soldier
     this.towers = new Map(); // towerId -> Tower
     this.bullets = new Map(); // bulletId -> Bullet
+    this.arrows = new Map(); // arrowId -> Locked-target archer arrow
     this.shockwavePulses = []; // Transient visual shockwave rings per tick
 
     this.nextSoldierId = 1;
     this.nextTowerId = 1;
     this.nextBulletId = 1;
+    this.nextArrowId = 1;
     this.commandSeq = 0;
 
     this.enableCards = Boolean(options.enableCards);
     this.phase = this.enableCards ? 'CARD_DRAFT' : 'PLAYING';
+    this.draftTimeLimit =
+      options.draftTimeLimit !== undefined && options.draftTimeLimit !== null
+        ? Number(options.draftTimeLimit)
+        : null;
+    this.draftRemaining =
+      this.enableCards && this.draftTimeLimit !== null ? this.draftTimeLimit : null;
     this.cardTowerChances = options.towerChances || {};
 
     if (!options.empty) {
@@ -108,11 +117,14 @@ export class GameEngine {
         populationCap: 0,
         // Card system state
         draftChoices,
+        draftPartial: [],
         cards: presetCards,
         draftReady: !this.enableCards || presetCards.length === DRAFT_PICK_COUNT,
         intervalCardTimer: 0,
+        archerConvertTimer: 0,
         burstRemaining: 0,
         usedFirstNeutralInstant: false,
+        usedFirstCaptureMaxBoost: false,
       });
     }
 
@@ -171,6 +183,63 @@ export class GameEngine {
     this.submitCardDraft(factionId, shuffled.slice(0, DRAFT_PICK_COUNT));
   }
 
+  updateDraftPartial(factionId, partialIds) {
+    if (!this.enableCards || this.phase !== 'CARD_DRAFT') return { ok: false, reason: 'NOT_IN_DRAFT' };
+    const f = this.factions.get(factionId);
+    if (!f) return { ok: false, reason: 'INVALID_FACTION' };
+    if (f.draftReady) return { ok: false, reason: 'ALREADY_LOCKED' };
+
+    const unique = [];
+    const allowed = new Set(f.draftChoices);
+    for (const id of Array.isArray(partialIds) ? partialIds : []) {
+      if (allowed.has(id) && !unique.includes(id)) {
+        unique.push(id);
+      }
+      if (unique.length === DRAFT_PICK_COUNT) break;
+    }
+    f.draftPartial = unique;
+    return { ok: true, draftPartial: unique };
+  }
+
+  stepDraftTimer(dt) {
+    if (!this.enableCards || this.phase !== 'CARD_DRAFT' || this.draftRemaining === null) {
+      return false;
+    }
+    this.draftRemaining = Math.max(0, this.draftRemaining - dt);
+    if (this.draftRemaining <= 1e-6) {
+      this.draftRemaining = 0;
+      this.finalizeDraftOnTimeout();
+      return true;
+    }
+    return false;
+  }
+
+  finalizeDraftOnTimeout() {
+    if (!this.enableCards || this.phase !== 'CARD_DRAFT') return;
+    for (const f of this.factions.values()) {
+      if (f.draftReady) continue;
+      const allowed = new Set(f.draftChoices);
+      const chosen = [];
+      for (const id of Array.isArray(f.draftPartial) ? f.draftPartial : []) {
+        if (allowed.has(id) && !chosen.includes(id)) {
+          chosen.push(id);
+        }
+        if (chosen.length === DRAFT_PICK_COUNT) break;
+      }
+      const remaining = f.draftChoices.filter((id) => !chosen.includes(id));
+      this.rng.shuffle(remaining);
+      while (chosen.length < DRAFT_PICK_COUNT && remaining.length > 0) {
+        chosen.push(remaining.shift());
+      }
+      this.logEvent('CARD_DRAFT_TIMEOUT_AUTO', {
+        factionId: f.id,
+        keptPartialCount: f.draftPartial.length,
+        cards: chosen,
+      });
+      this.submitCardDraft(f.id, chosen);
+    }
+  }
+
   submitCardDraft(factionId, selectedIds) {
     if (!this.enableCards || this.phase !== 'CARD_DRAFT') return { ok: false, reason: 'NOT_IN_DRAFT' };
     const f = this.factions.get(factionId);
@@ -191,6 +260,7 @@ export class GameEngine {
     }
 
     f.cards = unique;
+    f.draftPartial = unique.slice();
     f.draftReady = true;
     this.logEvent('CARD_DRAFT_PICK', { factionId, cards: unique });
     this.checkAllDraftsReady();
@@ -203,6 +273,7 @@ export class GameEngine {
       if (!f.draftReady) return;
     }
     this.phase = 'PLAYING';
+    this.draftRemaining = 0;
     applyBattleStartCards(this);
     this.recalculateAllFactions();
     this.logEvent('BATTLE_START', { phase: 'PLAYING' });
@@ -323,6 +394,9 @@ export class GameEngine {
       garrison,
       autoTarget: null,
       ignoreBaseCapacity: Boolean(ignoreBaseCapacity),
+      isArcher: false,
+      archerCooldown: 0,
+      arrowHits: 0,
       shockMarks: {},
       fireMarks: {},
     };
@@ -1179,28 +1253,41 @@ export class GameEngine {
     }
 
     // 2c. Soldier-base contacts (attacks on non-friendly bases + explicit arrivals at friendly bases)
+    // Precompute live effective radii once per tick and skip irrelevant friendly base pairs prior to distance math
     const baseList = Array.from(this.bases.values());
+    const nBases = baseList.length;
+    const baseRadii = new Float64Array(nBases);
+    for (let k = 0; k < nBases; k++) {
+      baseRadii[k] = getBaseEffectiveRadius(baseList[k]);
+    }
+
     for (let i = 0; i < nSoldiers; i++) {
       const s = soldierList[i];
       if (s.state === 'FROZEN') continue;
+      const isMoveToBase = s.command.type === 'MOVE_TO_BASE';
+      const targetBaseId = isMoveToBase ? s.command.targetBaseId : null;
+      const sFactionId = s.factionId;
+      const sx = s.x;
+      const sy = s.y;
+      const sr = s.radius;
 
-      for (let k = 0; k < baseList.length; k++) {
+      for (let k = 0; k < nBases; k++) {
         const b = baseList[k];
-        const bRad = getBaseEffectiveRadius(b);
-        const dx = s.x - b.x;
-        const dy = s.y - b.y;
-        const hitDist = s.radius + bRad;
+        if (b.ownerId === sFactionId && (!isMoveToBase || targetBaseId !== b.id)) {
+          continue;
+        }
+        const hitDist = sr + baseRadii[k];
+        const dx = sx - b.x;
+        if (dx > hitDist || dx < -hitDist) continue;
+        const dy = sy - b.y;
+        if (dy > hitDist || dy < -hitDist) continue;
+
         if (dx * dx + dy * dy <= hitDist * hitDist) {
-          const isExplicitTarget =
-            s.command.type === 'MOVE_TO_BASE' && s.command.targetBaseId === b.id;
-          const isNonFriendly = b.ownerId !== s.factionId;
-          if (isNonFriendly || isExplicitTarget) {
-            candidateEvents.push({
-              type: 'BASE_CONTACT',
-              soldierId: s.id,
-              baseId: b.id,
-            });
-          }
+          candidateEvents.push({
+            type: 'BASE_CONTACT',
+            soldierId: s.id,
+            baseId: b.id,
+          });
         }
       }
     }
@@ -1218,11 +1305,15 @@ export class GameEngine {
     }
 
     // -------------------------------------------------------------------------
-    // 4. Advance interval cards (60s triggers) and tower/bullet simulation
+    // 4. Advance interval cards (60s triggers), towers/bullets, and archers/arrows
     // -------------------------------------------------------------------------
     if (!this.gameOver) {
       stepIntervalCards(this, dt);
-      stepTowersAndBullets(this, dt);
+      const postSoldierList =
+        this.soldiers.size > 16 ? Array.from(this.soldiers.values()) : null;
+      const postGrid = postSoldierList ? this.buildSoldierGrid(postSoldierList, 32) : null;
+      stepTowersAndBullets(this, dt, postGrid);
+      stepArchersAndArrows(this, dt, postGrid);
     }
     this._activeSlowTowers = null;
   }
@@ -1500,9 +1591,29 @@ export class GameEngine {
       }
     }
 
+    // Card: FIRST_CAPTURE_MAX_LEVEL_PLUS_1 — first captured non-friendly base (includes gray neutral & enemy player bases) gets maxLevel + 1
+    const newFaction = this.factions.get(newOwnerId);
+    if (
+      newFaction &&
+      !newFaction.eliminated &&
+      oldOwnerId !== newOwnerId &&
+      newFaction.cards.includes('FIRST_CAPTURE_MAX_LEVEL_PLUS_1') &&
+      !newFaction.usedFirstCaptureMaxBoost
+    ) {
+      newFaction.usedFirstCaptureMaxBoost = true;
+      const prevMax = base.maxLevel;
+      base.maxLevel = Math.min(GAME_CONFIG.MAX_LEVEL, base.maxLevel + 1);
+      this.logEvent('CARD_FIRST_CAPTURE_MAX_LEVEL_BOOST', {
+        factionId: newOwnerId,
+        baseId: base.id,
+        prevOwnerId: oldOwnerId,
+        prevMaxLevel: prevMax,
+        newMaxLevel: base.maxLevel,
+      });
+    }
+
     // Card: CAPTURE_REWARD — summon 5 soldiers in concentric ring (ignore local capacity; ignore cap at spawn)
     // Guarded by per-base cooldown so rapid 0-HP ping-pong flips in one battle cannot farm infinite soldiers
-    const newFaction = this.factions.get(newOwnerId);
     if (
       newFaction &&
       !newFaction.eliminated &&
@@ -1533,6 +1644,13 @@ export class GameEngine {
 
     // Remove all towers belonging to eliminated faction
     removeTowersOfFaction(this, factionId);
+
+    // Remove any flying arrows belonging to eliminated faction
+    for (const [aId, arrow] of this.arrows.entries()) {
+      if (arrow.factionId === factionId) {
+        this.arrows.delete(aId);
+      }
+    }
 
     // Immediately remove all remaining soldiers of the eliminated faction (Section 1.1)
     const toRemove = [];
@@ -1594,6 +1712,7 @@ export class GameEngine {
         populationCap: f.populationCap,
         cards: f.cards,
         draftChoices: f.draftChoices,
+        draftPartial: f.draftPartial,
         draftReady: f.draftReady,
         intervalRemaining: Math.max(0, Math.round((GAME_CONFIG.CARD_INTERVAL - f.intervalCardTimer) * 10) / 10),
         burstRemaining: Math.round(f.burstRemaining * 10) / 10,
@@ -1619,7 +1738,7 @@ export class GameEngine {
     }
 
     // Compact tuple format for fast network serialization when hundreds of dots are on field:
-    // [id, factionId, x, y, stateCode] where stateCode: 0=IDLE, 1=MOVING, 2=AUTO_ATTACK, 3=FROZEN
+    // [id, factionId, x, y, stateCode, isArcherFlag] where stateCode: 0=IDLE, 1=MOVING, 2=AUTO_ATTACK, 3=FROZEN
     const stateToCode = { IDLE: 0, MOVING: 1, AUTO_ATTACK: 2, FROZEN: 3 };
     const soldiers = [];
     for (const s of this.soldiers.values()) {
@@ -1629,6 +1748,7 @@ export class GameEngine {
         Math.round(s.x * 10) / 10,
         Math.round(s.y * 10) / 10,
         stateToCode[s.state] ?? 0,
+        s.isArcher ? 1 : 0,
       ]);
     }
 
@@ -1656,10 +1776,17 @@ export class GameEngine {
       bullets.push([bId, b.factionId, Math.round(b.x * 10) / 10, Math.round(b.y * 10) / 10]);
     }
 
+    const arrows = [];
+    for (const [aId, a] of this.arrows.entries()) {
+      arrows.push([aId, a.factionId, Math.round(a.x * 10) / 10, Math.round(a.y * 10) / 10]);
+    }
+
     return {
       tick: this.tick,
       time: Math.round(this.time * 100) / 100,
       phase: this.phase,
+      draftRemaining:
+        this.draftRemaining !== null ? Math.max(0, Math.ceil(this.draftRemaining)) : null,
       enableCards: this.enableCards,
       mapWidth: this.mapWidth,
       mapHeight: this.mapHeight,
@@ -1670,6 +1797,7 @@ export class GameEngine {
       soldiers,
       towers,
       bullets,
+      arrows,
       shockwavePulses: this.shockwavePulses,
     };
   }

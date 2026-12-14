@@ -39,17 +39,22 @@
               <p class="menu-subtitle">極簡幾何即時戰略 · 權威事件同步</p>
             </div>
           </div>
-          <div id="auth-widget" class="auth-widget">
-            <div id="google-signin-btn"></div>
-            <button id="btn-dev-google-login" class="btn btn-secondary btn-sm hidden" type="button">
-              Google 登入
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <button id="btn-open-rules-menu" class="btn btn-secondary btn-sm" type="button">
+              規則
             </button>
-            <div id="auth-user-pill" class="auth-user-pill hidden">
-              <img id="auth-user-avatar" class="auth-avatar hidden" alt="" />
-              <span id="auth-user-name">玩家</span>
-              <button id="btn-auth-logout" class="btn btn-secondary btn-sm" style="padding: 2px 7px; font-size: 0.72rem;" type="button">
-                登出
+            <div id="auth-widget" class="auth-widget">
+              <div id="google-signin-btn"></div>
+              <button id="btn-dev-google-login" class="btn btn-secondary btn-sm hidden" type="button">
+                Google 登入
               </button>
+              <div id="auth-user-pill" class="auth-user-pill hidden">
+                <img id="auth-user-avatar" class="auth-avatar hidden" alt="" />
+                <span id="auth-user-name">玩家</span>
+                <button id="btn-auth-logout" class="btn btn-secondary btn-sm" style="padding: 2px 7px; font-size: 0.72rem;" type="button">
+                  登出
+                </button>
+              </div>
             </div>
           </div>
         </header>
@@ -321,6 +326,9 @@
           <button id="btn-sim-disconnect" class="hud-icon-btn" type="button" title="模擬斷線凍結">
             模擬離線
           </button>
+          <button id="btn-open-rules-hud" class="hud-icon-btn" type="button" title="查看遊戲規則說明">
+            規則
+          </button>
           <button id="btn-leave-match" class="hud-icon-btn" type="button">
             主選單
           </button>
@@ -382,7 +390,10 @@
               從隨機抽出的 8 張卡牌中選擇 3 張，選定後鎖定至本局結束。
             </p>
           </div>
-          <div id="draft-counter-badge" class="field-value-badge">已選 0 / 3</div>
+          <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end;">
+            <div id="draft-timer-badge" class="draft-timer-badge hidden">剩餘 90s</div>
+            <div id="draft-counter-badge" class="field-value-badge">已選 0 / 3</div>
+          </div>
         </header>
 
         <div id="draft-cards-grid" class="draft-cards-grid"></div>
@@ -398,6 +409,35 @@
             </button>
           </div>
         </footer>
+      </section>
+    </div>
+
+    <!-- Three-Tier Rules Explanation Overlay (Accessible Before & During Battle) -->
+    <div id="rules-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="rules-modal-title">
+      <section class="rules-shell">
+        <header class="rules-header">
+          <div>
+            <h2 id="rules-modal-title">遊戲規則說明</h2>
+            <p class="menu-subtitle">依需求切換閱讀深度：基礎入門、系統詳細、完整技術規格</p>
+          </div>
+          <button id="btn-close-rules" class="btn btn-secondary btn-sm" type="button">
+            關閉
+          </button>
+        </header>
+
+        <nav class="rules-tabs" role="tablist" aria-label="規則說明層級">
+          <button class="rules-tab active" type="button" data-tier="basic" role="tab">
+            基礎規則
+          </button>
+          <button class="rules-tab" type="button" data-tier="detailed" role="tab">
+            詳細規則
+          </button>
+          <button class="rules-tab" type="button" data-tier="exhaustive" role="tab">
+            詳盡規則
+          </button>
+        </nav>
+
+        <div id="rules-content" class="rules-content"></div>
       </section>
     </div>
 

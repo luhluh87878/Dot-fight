@@ -143,12 +143,15 @@ function buildCandidateMap(playerCount, rng, options = {}) {
   const bases = [];
   let nextBaseId = 1;
 
+  const lv8Radius = GAME_CONFIG.LEVELS[GAME_CONFIG.MAX_LEVEL].radius;
+  const minLv8CenterDist = 2 * lv8Radius + 14; // Guarantees even two adjacent Lv8 solid circles never touch/overlap
+
   const canFitAt = (x, y, maxLv, ignoreBase = null) => {
     const rA = getFootprintRadius(maxLv);
     for (const b of bases) {
       if (b === ignoreBase) continue;
       const rB = getFootprintRadius(b.maxLevel);
-      const minDist = rA + rB + ringCorridorGap;
+      const minDist = Math.max(minLv8CenterDist, rA + rB + ringCorridorGap);
       const dx = b.x - x;
       const dy = b.y - y;
       if (dx * dx + dy * dy < minDist * minDist) {
@@ -378,8 +381,9 @@ function buildCandidateMap(playerCount, rng, options = {}) {
   const neutralBases = bases.filter((b) => b.factionIndex === null);
 
   if (neutralBases.length >= 2) {
+    const naturalCeiling = GAME_CONFIG.MAP_NATURAL_MAX_LEVEL || 5;
     const maxGeometricLevelFor = (b) => {
-      for (let lv = GAME_CONFIG.MAX_LEVEL; lv >= 1; lv--) {
+      for (let lv = naturalCeiling; lv >= 1; lv--) {
         if (canFitAt(b.x, b.y, lv, b)) return lv;
       }
       return 1;
@@ -503,13 +507,14 @@ function buildCandidateMap(playerCount, rng, options = {}) {
   // 5. Tight Bounding-Box Auto-Crop (Eliminates meaningless empty edge margins)
   // ---------------------------------------------------------------------------
   const borderPad = 20;
+  const minLv8EdgeReach = lv8Radius + 14;
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
   let maxY = -Infinity;
 
   for (const b of bases) {
-    const outerReach = getOuterRingRadius(b.maxLevel) + borderPad;
+    const outerReach = Math.max(minLv8EdgeReach, getOuterRingRadius(b.maxLevel) + borderPad);
     if (b.x - outerReach < minX) minX = b.x - outerReach;
     if (b.y - outerReach < minY) minY = b.y - outerReach;
     if (b.x + outerReach > maxX) maxX = b.x + outerReach;
