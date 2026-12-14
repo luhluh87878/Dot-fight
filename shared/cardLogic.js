@@ -501,6 +501,7 @@ function applyTowerMarkAndCheckKill(engine, soldier, markField, attackerFactionI
   if (soldier[markField][attackerFactionId] >= 2) {
     const victimFaction = soldier.factionId;
     engine.destroySoldier(soldier);
+    engine.recordKill(attackerFactionId, victimFaction);
     engine.updateFactionProduction(victimFaction);
     return true;
   }
@@ -639,13 +640,15 @@ export function stepTowersAndBullets(engine, dt, spatialGrid = null) {
         const nty = base.y + Math.sin(t.angle) * rBase;
         t.fireDir = Math.atan2(nearest.y - nty, nearest.x - ntx);
 
-        const currentlyInside = new Set();
+        const currentlyInside = t._insideScratch || (t._insideScratch = new Set());
+        currentlyInside.clear();
+        const flameReach = flameRadius + GAME_CONFIG.SOLDIER_RADIUS;
+        const flameReachSq = flameReach * flameReach;
         for (const s of engine.soldiers.values()) {
           if (s.factionId === t.ownerId) continue;
           const dx = s.x - ntx;
           const dy = s.y - nty;
-          const dist = Math.hypot(dx, dy);
-          if (dist <= flameRadius + s.radius) {
+          if (dx * dx + dy * dy <= flameReachSq) {
             const ang = Math.atan2(dy, dx);
             if (Math.abs(angleDiff(ang, t.fireDir)) <= halfCone) {
               currentlyInside.add(s.id);
@@ -755,6 +758,7 @@ export function stepTowersAndBullets(engine, dt, spatialGrid = null) {
     if (hitSoldier) {
       const victimFaction = hitSoldier.factionId;
       engine.destroySoldier(hitSoldier);
+      engine.recordKill(b.factionId, victimFaction);
       engine.updateFactionProduction(victimFaction);
       engine.bullets.delete(bId);
     }
@@ -866,6 +870,7 @@ export function stepArchersAndArrows(engine, dt, spatialGrid = null) {
       if (target.arrowHits >= GAME_CONFIG.ARCHER_HITS_TO_KILL) {
         const victimFaction = target.factionId;
         engine.destroySoldier(target);
+        engine.recordKill(arrow.factionId, victimFaction);
         engine.updateFactionProduction(victimFaction);
         engine.logEvent('ARCHER_ARROW_KILL', {
           attackerFactionId: arrow.factionId,

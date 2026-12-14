@@ -9,6 +9,8 @@ export const GAME_CONFIG = {
 
   // UI & Draft flow constants
   DRAFT_TIME_LIMIT: 90, // seconds (Single AI & Multiplayer rooms; Sandbox unlimited)
+  OPENING_PHASE_SECONDS: 60, // captures within this many seconds of battle start count as "opening captures" in statistics
+  STATS_MIN_SAMPLES: 20, // global statistics show "資料不足" below this many samples
   START_ARROW_DURATION: 3.0, // seconds to show home-base indicator arrow at battle start
 
   // Soldier unit parameters
@@ -72,56 +74,56 @@ export const GAME_CONFIG = {
       maxHp: 8,
       upgradeCost: 10,
       prodInterval: 1.75,
-      rings: [13], // 1 ring, capacity = 13 (innermost r = 32)
+      rings: [9],
     },
     2: {
       radius: 23,
       maxHp: 16,
       upgradeCost: 16,
       prodInterval: 1.45,
-      rings: [15, 20], // 2 rings, capacity = 35 (innermost r = 38)
+      rings: [10, 14],
     },
     3: {
       radius: 29,
       maxHp: 25,
       upgradeCost: 23,
       prodInterval: 1.22,
-      rings: [18, 24], // 2 rings, capacity = 42 (innermost r = 44)
+      rings: [12, 16],
     },
     4: {
       radius: 35,
       maxHp: 36,
       upgradeCost: 32,
       prodInterval: 1.02,
-      rings: [21, 27, 33], // 3 rings, capacity = 81 (innermost r = 50)
+      rings: [14, 18, 22],
     },
     5: {
       radius: 41,
       maxHp: 50,
       upgradeCost: 42,
       prodInterval: 0.85,
-      rings: [24, 30, 36], // 3 rings, capacity = 90 (innermost r = 56)
+      rings: [16, 20, 24],
     },
     6: {
       radius: 47,
       maxHp: 66,
       upgradeCost: 54,
       prodInterval: 0.74,
-      rings: [26, 32, 38, 44], // 4 rings, capacity = 140 (innermost r = 62)
+      rings: [18, 22, 26, 30],
     },
     7: {
       radius: 53,
       maxHp: 84,
       upgradeCost: 68,
       prodInterval: 0.65,
-      rings: [28, 34, 40, 46], // 4 rings, capacity = 148 (innermost r = 68)
+      rings: [20, 24, 28, 32],
     },
     8: {
       radius: 59,
       maxHp: 105,
       upgradeCost: 0, // Global ceiling
       prodInterval: 0.58,
-      rings: [30, 36, 42, 48, 54], // 5 rings, capacity = 210 (innermost r = 74)
+      rings: [22, 26, 30, 34, 38],
     },
   },
 
@@ -137,10 +139,10 @@ for (const lv of Object.keys(GAME_CONFIG.LEVELS)) {
 // C_faction = B * K(P) (B = bases currently held, P = alive players). Unchanged by the Lv6-8 expansion
 // to keep the confirmed population-cap rule and performance profile intact.
 export function getFactionCapMultiplier(playerCount) {
-  if (playerCount <= 3) return 100;
-  if (playerCount <= 6) return 96;
-  if (playerCount <= 12) return 93;
-  return 91;
+  if (playerCount <= 3) return 72;
+  if (playerCount <= 6) return 69;
+  if (playerCount <= 12) return 66;
+  return 64;
 }
 
 // Spreadsheet column naming: 0 -> A, 25 -> Z, 26 -> AA, 27 -> AB, ...

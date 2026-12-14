@@ -43,6 +43,9 @@
             <button id="btn-open-rules-menu" class="btn btn-secondary btn-sm" type="button">
               規則
             </button>
+            <button id="btn-open-stats-menu" class="btn btn-secondary btn-sm" type="button">
+              全區統計
+            </button>
             <div id="auth-widget" class="auth-widget">
               <div id="google-signin-btn"></div>
               <button id="btn-dev-google-login" class="btn btn-secondary btn-sm hidden" type="button">
@@ -440,6 +443,24 @@
         <div id="rules-content" class="rules-content"></div>
       </section>
     </div>
+
+    <!-- Global statistics overlay (main menu) -->
+    <div id="stats-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="stats-modal-title">
+      <section class="rules-shell">
+        <header class="rules-header">
+          <div>
+            <h2 id="stats-modal-title">全區統計</h2>
+            <p class="menu-subtitle">僅統計已完成的真人對真人對局，依戰場人數分開計算</p>
+          </div>
+          <button id="btn-close-stats" class="btn btn-secondary btn-sm" type="button">關閉</button>
+        </header>
+        <nav id="stats-size-tabs" class="rules-tabs" aria-label="戰場人數"></nav>
+        <div id="stats-content" class="rules-content"></div>
+      </section>
+    </div>
+
+    <!-- In-battle elimination notices -->
+    <div id="notice-feed" class="notice-feed" aria-live="polite"></div>
 
     <!-- Modal for Victory / Elimination / Simulated Offline Reconnect -->
     <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">

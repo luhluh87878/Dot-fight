@@ -3,6 +3,7 @@ import { CARD_BY_ID, DRAFT_PICK_COUNT } from '/shared/cards.js';
 import { GAME_CONFIG, getFactionColor, indexToFactionCode } from '/shared/config.js';
 import { GameEngine } from '/shared/engine.js';
 import { initRulesUi } from './rules.js';
+import { buildResultsStatsHtml, initGlobalStatsUi } from './stats-ui.js';
 
 // Configurable backend origin for decoupled frontend/backend deployments
 const API_BASE = window.DOT_RTS_API_BASE || '';
@@ -135,6 +136,47 @@ function formatMatchTime(totalSeconds) {
   const mins = Math.floor(sec / 60);
   const rem = sec % 60;
   return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
+document.getElementById('modal-results-wrap')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-pane-btn]');
+  if (!btn) return;
+  const wrap = btn.closest('#modal-results-wrap');
+  for (const b of wrap.querySelectorAll('[data-pane-btn]')) {
+    b.classList.toggle('active', b === btn);
+  }
+  for (const p of wrap.querySelectorAll('[data-pane]')) {
+    p.classList.toggle('hidden', p.dataset.pane !== btn.dataset.pane);
+  }
+});
+
+// In-battle notices: only faction eliminations ("A 淘汰 B") are announced.
+let lastNoticeId = null;
+function processNotices(snap) {
+  const feed = document.getElementById('notice-feed');
+  if (!feed) return;
+  const list = Array.isArray(snap.notices) ? snap.notices : [];
+  if (lastNoticeId === null) {
+    // First snapshot after joining/reconnecting: do not replay old notices
+    lastNoticeId = list.length ? list[list.length - 1].id : 0;
+    return;
+  }
+  for (const n of list) {
+    if (n.id <= lastNoticeId) continue;
+    lastNoticeId = n.id;
+    if (n.type !== 'ELIMINATION') continue;
+    const colorOf = (id) => state.factionMap.get(id)?.color || '#8E939E';
+    const el = document.createElement('div');
+    el.className = 'notice-item';
+    const by = n.by
+      ? `<span class="notice-dot" style="background:${colorOf(n.by)}"></span>${n.by}`
+      : '';
+    el.innerHTML = `${by} 淘汰 <span class="notice-dot" style="background:${colorOf(n.victim)}"></span>${n.victim}`;
+    feed.appendChild(el);
+    while (feed.children.length > 4) feed.removeChild(feed.firstChild);
+    setTimeout(() => el.classList.add('fade'), 4000);
+    setTimeout(() => el.remove(), 4600);
+  }
 }
 
 function showModal({ title, description, resultsHtml = '', wide = false, buttons }) {
@@ -811,6 +853,8 @@ function returnToMainMenu(notifyServer = true) {
   resetPointerState();
   state.roomId = null;
   state.snapshot = null;
+  lastNoticeId = null;
+  document.getElementById('notice-feed')?.replaceChildren();
   state.modalDismissedForGameOver = false;
   state.selectedIds.clear();
   state.renderSoldiers.clear();
@@ -898,6 +942,7 @@ function ingestSnapshot(snap, snapPositionsImmediately = false) {
     draftOverlay.classList.add('hidden');
   }
 
+  processNotices(snap);
   updateHud();
 
   // Check active match elimination / victory modal
@@ -955,7 +1000,7 @@ function ingestSnapshot(snap, snapPositionsImmediately = false) {
       })
       .join('');
 
-    const resultsHtml = `<div class="results-timeline-wrap">
+    const timelineHtml = `<div class="results-timeline-wrap">
       <div class="timeline-axis-header">
         <span>00:00 開局</span>
         <span>戰鬥時間軸</span>
@@ -964,6 +1009,12 @@ function ingestSnapshot(snap, snapPositionsImmediately = false) {
       <div class="timeline-axis-track">${markersHtml}</div>
       <div class="timeline-list">${itemsHtml}</div>
     </div>`;
+    const resultsHtml = `<div class="results-tabs">
+        <button type="button" class="rules-tab active" data-pane-btn="timeline">時間軸</button>
+        <button type="button" class="rules-tab" data-pane-btn="stats">統計</button>
+      </div>
+      <div class="results-pane" data-pane="timeline">${timelineHtml}</div>
+      <div class="results-pane hidden" data-pane="stats">${buildResultsStatsHtml(snap.summary, state.myFactionId)}</div>`;
 
     showModal({
       title: isMe ? `勝利！陣營 ${snap.winnerFactionId} 稱霸戰場` : `對局結算 · 陣營 ${snap.winnerFactionId || '-'} 獲勝`,
@@ -2550,5 +2601,6 @@ document.getElementById('btn-sb-freeze').addEventListener('click', () => {
 // Initialize
 refreshSavedBanner();
 initRulesUi();
+initGlobalStatsUi();
 initGoogleAuth();
 requestAnimationFrame(renderLoop);

@@ -7,6 +7,7 @@ import { WebSocketServer } from 'ws';
 import { AIController } from '../shared/ai.js';
 import { GAME_CONFIG, getFactionColor, indexToFactionCode } from '../shared/config.js';
 import { GameEngine } from '../shared/engine.js';
+import { statsStore } from './stats.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -387,6 +388,10 @@ class Room {
           for (const sl of this.slots) {
             if (sl.userId) clearUserActiveMatchIfMatches(sl.userId, this.id);
           }
+          if (this.mode === 'MULTIPLAYER') {
+            const humanIds = new Set(this.slots.filter((sl) => !sl.isAI).map((sl) => sl.factionId));
+            statsStore.record(this.engine.getMatchSummary(), humanIds);
+          }
           this.broadcast({
             type: 'SNAPSHOT',
             snapshot: this.engine.getSnapshot(),
@@ -425,6 +430,20 @@ class Room {
         true
       );
     }, Math.round(1000 / GAME_CONFIG.SNAPSHOT_RATE));
+  }
+
+  /**
+   * Immediately closes an unfinished match (all humans left). The room is removed, so nobody can re-enter.
+   * No statistics are recorded for matches that were abandoned.
+   */
+  endNow() {
+    if (this.status === 'FINISHED') return;
+    this.status = 'FINISHED';
+    for (const sl of this.slots) {
+      if (sl.userId) clearUserActiveMatchIfMatches(sl.userId, this.id);
+    }
+    this.destroy();
+    rooms.delete(this.id);
   }
 
   stopLoops() {
@@ -494,6 +513,14 @@ function detachConnectionFromCurrentRoom(conn, triggerFreeze = true) {
   slot.conn = null;
   slot.connected = false;
 
+  if (room.status === 'FINISHED') {
+    if (!room.slots.some((s) => !s.isAI && s.conn)) {
+      room.destroy();
+      rooms.delete(room.id);
+    }
+    return;
+  }
+
   if (room.status === 'LOBBY') {
     const anyHumanLeft = room.slots.some((s) => s.connected);
     if (!anyHumanLeft) {
@@ -508,6 +535,12 @@ function detachConnectionFromCurrentRoom(conn, triggerFreeze = true) {
     }
   } else if (room.status === 'PLAYING' && room.engine && triggerFreeze) {
     room.engine.setFactionOffline(factionId);
+    // Server-authoritative rule: once every human has left, the match ends immediately (no re-entry).
+    const humanStillHere = room.slots.some((s) => !s.isAI && s.conn);
+    if (!humanStillHere) {
+      room.endNow();
+      return;
+    }
     room.broadcast({
       type: 'SNAPSHOT',
       snapshot: room.engine.getSnapshot(),
@@ -664,7 +697,7 @@ function handleClientMessage(conn, msg) {
       const token = String(msg.reconnectToken || '').trim();
 
       const room = rooms.get(code);
-      if (!room || !room.engine) {
+      if (!room || !room.engine || room.status === 'FINISHED') {
         clearUserActiveMatchIfMatches(conn.userId, code);
         conn.send({
           type: 'RECONNECT_FAILED',
@@ -1113,17 +1146,15 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  if (pathname === '/api/rooms' && req.method === 'GET') {
-    const openRooms = Array.from(rooms.values())
-      .filter((r) => r.mode === 'MULTIPLAYER' && r.status === 'LOBBY')
-      .map((r) => ({
-        roomId: r.id,
-        joinedCount: r.slots.filter((s) => s.connected).length,
-        maxPlayers: r.maxPlayers,
-        aiFill: r.aiFill,
-      }));
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({ rooms: openRooms }));
+  // Global aggregated statistics (pre-aggregated counters only; no replays are kept)
+  if (pathname === '/api/stats' && req.method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-cache' });
+    res.end(
+      JSON.stringify({
+        minSamples: GAME_CONFIG.STATS_MIN_SAMPLES,
+        boards: statsStore.data.boards,
+      })
+    );
     return;
   }
 
@@ -1166,11 +1197,14 @@ wss.on('connection', (ws) => {
   });
 });
 
+await statsStore.load();
+
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`Dot RTS authoritative server listening on http://localhost:${PORT}`);
 });
 
 function gracefulShutdown() {
+  statsStore.flush().catch(() => {});
   for (const room of rooms.values()) {
     room.destroy();
   }

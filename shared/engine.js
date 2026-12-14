@@ -62,6 +62,18 @@ export class GameEngine {
     this.nextArrowId = 1;
     this.commandSeq = 0;
 
+    // Lightweight match statistics (no replay is stored): per-second series + counters.
+    this.matchStats = {
+      baseTransfers: 0,
+      eliminationOrder: [], // faction ids in elimination order
+      sampleTimes: [],
+      soldierSeries: {},
+      baseSeries: {},
+      nextSampleAt: 0,
+    };
+    this.notices = []; // transient in-battle notices (elimination only)
+    this.nextNoticeId = 1;
+
     this.enableCards = Boolean(options.enableCards);
     this.phase = this.enableCards ? 'CARD_DRAFT' : 'PLAYING';
     this.draftTimeLimit =
@@ -75,6 +87,94 @@ export class GameEngine {
     if (!options.empty) {
       this.initMatch(options);
     }
+  }
+
+  recordKill(killerFactionId, victimFactionId) {
+    if (!killerFactionId || killerFactionId === victimFactionId) return;
+    const f = this.factions.get(killerFactionId);
+    if (f && f.stats) f.stats.kills++;
+  }
+
+  sampleMatchStats(force = false) {
+    const ms = this.matchStats;
+    if (!force && this.time + 1e-9 < ms.nextSampleAt) return;
+    ms.nextSampleAt = Math.floor(this.time + 1e-9) + 1;
+    const soldierCounts = new Map();
+    for (const s of this.soldiers.values()) {
+      soldierCounts.set(s.factionId, (soldierCounts.get(s.factionId) || 0) + 1);
+    }
+    const baseCounts = new Map();
+    for (const b of this.bases.values()) {
+      if (b.ownerId) baseCounts.set(b.ownerId, (baseCounts.get(b.ownerId) || 0) + 1);
+    }
+    ms.sampleTimes.push(Math.round(this.time));
+    for (const f of this.factions.values()) {
+      if (!ms.soldierSeries[f.id]) {
+        ms.soldierSeries[f.id] = [];
+        ms.baseSeries[f.id] = [];
+      }
+      const sc = soldierCounts.get(f.id) || 0;
+      if (f.stats && sc > f.stats.peakSoldiers) f.stats.peakSoldiers = sc;
+      ms.soldierSeries[f.id].push(sc);
+      ms.baseSeries[f.id].push(baseCounts.get(f.id) || 0);
+    }
+  }
+
+  /**
+   * Compact end-of-match summary used by the results screen and the global statistics aggregator.
+   */
+  getMatchSummary() {
+    const order = this.matchStats.eliminationOrder;
+    const total = this.factions.size;
+    const rankOf = new Map();
+    if (this.winnerFactionId) rankOf.set(this.winnerFactionId, 1);
+    let r = this.winnerFactionId ? 2 : 1;
+    for (let i = order.length - 1; i >= 0; i--) {
+      if (!rankOf.has(order[i])) rankOf.set(order[i], r++);
+    }
+    for (const f of this.factions.values()) {
+      if (!rankOf.has(f.id)) rankOf.set(f.id, Math.min(total, r++));
+    }
+
+    const ms = this.matchStats;
+    const n = ms.sampleTimes.length;
+    const stride = Math.max(1, Math.ceil(n / 120));
+    const pick = (arr) => arr.filter((_, i) => i % stride === 0 || i === n - 1);
+
+    const factions = [];
+    for (const f of this.factions.values()) {
+      factions.push({
+        id: f.id,
+        color: f.color,
+        isAI: f.isAI,
+        rank: rankOf.get(f.id),
+        kills: f.stats.kills,
+        peakSoldiers: f.stats.peakSoldiers,
+        upgrades: f.stats.upgrades,
+        captures: f.stats.captures,
+        openingCaptures: f.stats.openingCaptures,
+        firstCaptureTime: f.stats.firstCaptureTime,
+        eliminatedAt: f.eliminatedAt !== null ? Math.round(f.eliminatedAt * 10) / 10 : null,
+        eliminatedBy: f.stats.eliminatedBy,
+        cards: f.cards.slice(),
+        draftChoices: f.draftChoices.slice(),
+      });
+    }
+    return {
+      playerCount: total,
+      duration: Math.round(this.time * 10) / 10,
+      winnerFactionId: this.winnerFactionId,
+      baseTransfers: ms.baseTransfers,
+      winnerSoldiers: this.winnerFactionId
+        ? (this.factions.get(this.winnerFactionId)?.soldierCount ?? 0)
+        : 0,
+      times: pick(ms.sampleTimes),
+      soldierSeries: Object.fromEntries(
+        Object.entries(ms.soldierSeries).map(([k, v]) => [k, pick(v)])
+      ),
+      baseSeries: Object.fromEntries(Object.entries(ms.baseSeries).map(([k, v]) => [k, pick(v)])),
+      factions,
+    };
   }
 
   getCardTowerSpawnChance(cardId) {
@@ -125,6 +225,15 @@ export class GameEngine {
         burstRemaining: 0,
         usedFirstNeutralInstant: false,
         usedFirstCaptureMaxBoost: false,
+        stats: {
+          kills: 0,
+          peakSoldiers: 0,
+          upgrades: 0,
+          captures: 0,
+          openingCaptures: 0,
+          firstCaptureTime: null,
+          eliminatedBy: null,
+        },
       });
     }
 
@@ -1316,6 +1425,7 @@ export class GameEngine {
       stepArchersAndArrows(this, dt, postGrid);
     }
     this._activeSlowTowers = null;
+    this.sampleMatchStats(this.gameOver);
   }
 
   executeCandidateEvent(ev) {
@@ -1380,6 +1490,8 @@ export class GameEngine {
 
     this.destroySoldier(s1);
     this.destroySoldier(s2);
+    this.recordKill(s1.factionId, s2.factionId);
+    this.recordKill(s2.factionId, s1.factionId);
     this.updateFactionProduction(s1.factionId);
     this.updateFactionProduction(s2.factionId);
 
@@ -1516,6 +1628,7 @@ export class GameEngine {
         let upgraded = false;
         if (base.upgradeProgress >= cost) {
           base.level += 1;
+          if (this.factions.get(base.ownerId)?.stats) this.factions.get(base.ownerId).stats.upgrades++;
           base.maxHp = this.getBaseMaxHp(base.level, base.ownerId);
           base.hp = base.maxHp; // Full HP maintained upon upgrade completion (Section 2.7)
           base.upgradeProgress = 0;
@@ -1571,6 +1684,17 @@ export class GameEngine {
     transferTowersOnBase(this, base.id, newOwnerId);
 
     base.ownerId = newOwnerId;
+    if (oldOwnerId !== newOwnerId) {
+      this.matchStats.baseTransfers++;
+      const capFaction = this.factions.get(newOwnerId);
+      if (capFaction?.stats) {
+        capFaction.stats.captures++;
+        if (capFaction.stats.firstCaptureTime === null) {
+          capFaction.stats.firstCaptureTime = Math.round(this.time * 10) / 10;
+        }
+        if (this.time <= GAME_CONFIG.OPENING_PHASE_SECONDS) capFaction.stats.openingCaptures++;
+      }
+    }
     base.maxHp = this.getBaseMaxHp(base.level, newOwnerId);
     base.hp = 0; // Section 2.4: Captured base HP stays at 0!
     base.upgradeProgress = 0;
@@ -1585,7 +1709,7 @@ export class GameEngine {
     if (oldOwnerId && this.factions.has(oldOwnerId)) {
       const oldFaction = this.factions.get(oldOwnerId);
       if (oldFaction.baseCount === 0 && !oldFaction.eliminated) {
-        this.eliminateFaction(oldOwnerId);
+        this.eliminateFaction(oldOwnerId, newOwnerId);
       } else {
         this.updateFactionProduction(oldOwnerId);
       }
@@ -1635,12 +1759,22 @@ export class GameEngine {
     this.checkWinCondition();
   }
 
-  eliminateFaction(factionId) {
+  eliminateFaction(factionId, byFactionId = null) {
     const faction = this.factions.get(factionId);
     if (!faction || faction.eliminated) return;
 
     faction.eliminated = true;
     faction.eliminatedAt = this.time;
+    if (faction.stats) faction.stats.eliminatedBy = byFactionId;
+    this.matchStats.eliminationOrder.push(factionId);
+    this.notices.push({
+      id: this.nextNoticeId++,
+      t: Math.round(this.time * 10) / 10,
+      type: 'ELIMINATION',
+      by: byFactionId,
+      victim: factionId,
+    });
+    if (this.notices.length > 20) this.notices.shift();
 
     // Remove all towers belonging to eliminated faction
     removeTowersOfFaction(this, factionId);
@@ -1799,6 +1933,8 @@ export class GameEngine {
       bullets,
       arrows,
       shockwavePulses: this.shockwavePulses,
+      notices: this.notices.slice(-6),
+      summary: this.gameOver ? this.getMatchSummary() : null,
     };
   }
 }

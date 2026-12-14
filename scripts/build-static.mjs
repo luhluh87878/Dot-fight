@@ -25,9 +25,10 @@ let clientJs = fs.readFileSync(clientPath, 'utf8');
 clientJs = clientJs.replaceAll("from '/shared/", "from './shared/");
 fs.writeFileSync(clientPath, clientJs, 'utf8');
 
-const rulesPath = path.join(DIST_DIR, 'rules.js');
-let rulesJs = fs.readFileSync(rulesPath, 'utf8');
-rulesJs = rulesJs.replaceAll("from '/shared/", "from './shared/");
-fs.writeFileSync(rulesPath, rulesJs, 'utf8');
+for (const name of ['rules.js', 'stats-ui.js']) {
+  const jsPath = path.join(DIST_DIR, name);
+  const rewritten = fs.readFileSync(jsPath, 'utf8').replaceAll("from '/shared/", "from './shared/");
+  fs.writeFileSync(jsPath, rewritten, 'utf8');
+}
 
 console.log(`Static frontend bundle generated at ${DIST_DIR}`);

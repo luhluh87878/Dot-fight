@@ -300,3 +300,115 @@ test('Arrow hits: exactly 3 locked-arrow hits (shared across factions) kill a pa
   run(e, 0.05);
   assert.ok(!e.soldiers.has(victim.id), 'third cumulative hit kills');
 });
+
+// ---------------------------------------------------------------------------
+// Statistics, notices, capacity
+// ---------------------------------------------------------------------------
+import { topKillerCount, rankByKills, deriveBoard } from '../shared/statsMath.js';
+import { addMatchToStore } from '../server/stats.js';
+import { getFactionCapMultiplier } from '../shared/config.js';
+
+test('topKillerCount = floor(total*0.2), minimum 1 (table from spec)', () => {
+  const expected = { 2: 1, 3: 1, 4: 1, 5: 1, 7: 1, 10: 2, 15: 3, 20: 4 };
+  for (const [n, want] of Object.entries(expected)) assert.equal(topKillerCount(Number(n)), want, `n=${n}`);
+});
+
+test('Ring capacities and faction cap were lowered but remain monotonic', () => {
+  const caps = Object.keys(GAME_CONFIG.LEVELS).map((lv) => GAME_CONFIG.LEVELS[lv].capacity);
+  for (let i = 1; i < caps.length; i++) assert.ok(caps[i] > caps[i - 1]);
+  assert.equal(GAME_CONFIG.LEVELS[5].capacity, 60);
+  assert.equal(GAME_CONFIG.LEVELS[8].capacity, 150);
+  assert.ok(getFactionCapMultiplier(2) > getFactionCapMultiplier(5));
+  assert.ok(getFactionCapMultiplier(5) > getFactionCapMultiplier(8));
+  assert.ok(getFactionCapMultiplier(8) > getFactionCapMultiplier(20));
+});
+
+test('Collision counts 1 kill for each side; elimination notice carries killer and victim', () => {
+  const e = match({
+    bases: [
+      { id: 'BaseA', x: 200, y: 450, ownerId: 'A', level: 1, maxLevel: 3, hp: 0 },
+      { id: 'BaseB', x: 1200, y: 450, ownerId: 'B', level: 1, maxLevel: 3 },
+    ],
+  });
+  e.bases.get('BaseA').hp = 0;
+  const a = e.addSoldier({ factionId: 'A', x: 700, y: 100 });
+  const b = e.addSoldier({ factionId: 'B', x: 705, y: 100 });
+  e.step(DT);
+  assert.ok(!e.soldiers.has(a.id) && !e.soldiers.has(b.id));
+  assert.equal(e.factions.get('A').stats.kills, 1);
+  assert.equal(e.factions.get('B').stats.kills, 1);
+
+  // B captures A's 0-HP base -> A eliminated by B
+  const bs = e.addSoldier({ factionId: 'B', x: 215, y: 450 });
+  e.issueCommand('B', [bs.id], { type: 'BASE', baseId: 'BaseA' });
+  run(e, 1);
+  assert.ok(e.factions.get('A').eliminated);
+  const n = e.getSnapshot().notices;
+  assert.equal(n.length, 1);
+  assert.equal(n[0].type, 'ELIMINATION');
+  assert.equal(n[0].by, 'B');
+  assert.equal(n[0].victim, 'A');
+  assert.equal(e.gameOver, true);
+  const sum = e.getSnapshot().summary;
+  assert.ok(sum);
+  assert.equal(sum.winnerFactionId, 'B');
+  assert.equal(sum.factions.find((f) => f.id === 'B').rank, 1);
+  assert.equal(sum.factions.find((f) => f.id === 'A').rank, 2);
+  assert.ok(sum.times.length >= 1);
+  assert.equal(sum.soldierSeries.A.length, sum.times.length);
+  assert.ok(bs);
+});
+
+test('Time series sampled every second; base count and captures tracked', () => {
+  const e = match({});
+  run(e, 5.2);
+  const s = e.getMatchSummary();
+  assert.ok(s.times.length >= 5 && s.times.length <= 7);
+  assert.deepEqual(s.baseSeries.A.slice(0, 3), [1, 1, 1]);
+  assert.equal(s.factions.find((f) => f.id === 'A').captures, 0);
+});
+
+test('Global stats aggregation: only human-vs-human finished matches, separated by player count', () => {
+  const mkSummary = (n, humans) => ({
+    playerCount: n,
+    duration: 100,
+    winnerFactionId: 'A',
+    baseTransfers: 4,
+    winnerSoldiers: 20,
+    factions: Array.from({ length: n }, (_, i) => ({
+      id: String.fromCharCode(65 + i),
+      rank: i + 1,
+      kills: 3,
+      peakSoldiers: 30,
+      upgrades: 2,
+      captures: 2,
+      openingCaptures: 1,
+      firstCaptureTime: 10,
+      eliminatedAt: i === 0 ? null : 50,
+      cards: ['BURST_SPEED', 'GUN_TOWER', 'ARCHER_CONVERSION'],
+      draftChoices: ['BURST_SPEED', 'GUN_TOWER', 'ARCHER_CONVERSION', 'SLOW_TOWER', 'FIRE_TOWER', 'BASE_HP_BOOST', 'BASE_PROD_BOOST', 'PERMANENT_SPEED'],
+    })),
+  });
+  const store = { version: 1, boards: {} };
+  assert.equal(addMatchToStore(store, mkSummary(3, 1), new Set(['A'])), false); // only 1 human
+  assert.equal(addMatchToStore(store, { ...mkSummary(3), winnerFactionId: null }, new Set(['A', 'B'])), false);
+  assert.equal(addMatchToStore(store, mkSummary(3), new Set(['A', 'B'])), true);
+  assert.equal(addMatchToStore(store, mkSummary(2), new Set(['A', 'B'])), true);
+  assert.deepEqual(Object.keys(store.boards).sort(), ['2', '3']);
+  const b3 = store.boards['3'];
+  assert.equal(b3.matches, 1);
+  assert.equal(b3.humanPlayers, 2);
+  assert.equal(b3.cards.BURST_SPEED.offered, 2);
+  assert.equal(b3.cards.BURST_SPEED.picked, 2);
+  assert.equal(b3.cards.SLOW_TOWER.picked, 0);
+  assert.equal(b3.pairs['BURST_SPEED|GUN_TOWER'].n, 2);
+  assert.equal(b3.triples['ARCHER_CONVERSION|BURST_SPEED|GUN_TOWER'].n, 2);
+  const d = deriveBoard(b3, 20);
+  assert.equal(d.cards.find((c) => c.id === 'BURST_SPEED').pickRate, null, 'insufficient data below threshold');
+  const d2 = deriveBoard(b3, 1);
+  assert.equal(d2.cards.find((c) => c.id === 'BURST_SPEED').pickRate, 1);
+  assert.equal(d2.cards.find((c) => c.id === 'BURST_SPEED').winRate, 0.5);
+  assert.equal(d2.cards.find((c) => c.id === 'BURST_SPEED').avgRank, 1.5);
+  assert.equal(d2.environment.avgBaseTransfers, 4);
+  assert.equal(rankByKills(mkSummary(3).factions)[0].id, 'A');
+});

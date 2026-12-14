@@ -1557,3 +1557,57 @@ input[type='range'] {
   .rules-shell { padding: 14px 12px; }
   .rules-content { font-size: 0.82rem; }
 }
+
+/* ---- Elimination notices ---- */
+.notice-feed {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 64px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  z-index: 40;
+  pointer-events: none;
+  max-width: 92vw;
+}
+.notice-item {
+  background: rgba(27, 29, 33, 0.92);
+  color: #fff;
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+  animation: notice-in 0.25s ease-out;
+}
+.notice-item.fade { opacity: 0; transition: opacity 0.5s; }
+.notice-item .notice-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  margin: 0 4px 0 2px;
+  border: 1.5px solid #fff;
+  vertical-align: -1px;
+}
+@keyframes notice-in { from { transform: translateY(-8px); opacity: 0; } to { transform: none; opacity: 1; } }
+
+/* ---- Results statistics & global stats ---- */
+.results-tabs { display: flex; gap: 6px; margin-bottom: 10px; }
+.results-pane.hidden { display: none; }
+.stats-chart { margin: 0 0 18px; }
+.stats-chart h4 { margin: 8px 0 6px; font-size: 15px; }
+.chart-svg { width: 100%; height: auto; display: block; background: #fff; border-radius: 10px; border: 1px solid rgba(27,29,33,0.1); }
+.chart-grid { stroke: rgba(27,29,33,0.1); stroke-width: 1; }
+.chart-axis { font-size: 11px; fill: #6b6f78; }
+.chart-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; font-size: 12px; }
+.chart-legend-item i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: -1px; }
+.stats-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
+.stats-empty { color: #6b6f78; padding: 12px 0; }
+.stats-warn { color: #b45309; }
+.rules-table tr.is-top td { background: rgba(217, 119, 6, 0.1); font-weight: 600; }
+.stats-topcards { margin-top: 10px; padding: 10px 12px; border: 1px solid rgba(27,29,33,0.12); border-radius: 10px; background: #fff; }
+.stats-topcards-head { font-weight: 700; margin-bottom: 4px; }
