@@ -134,8 +134,8 @@ for (const lv of Object.keys(GAME_CONFIG.LEVELS)) {
   spec.capacity = spec.rings.reduce((sum, count) => sum + count, 0);
 }
 
-// C_faction = B * K(P), where K(P) exceeds a single max-level base's normal capacity (90)
-// so players can hold full garrisons while still fielding expeditionary forces.
+// C_faction = B * K(P) (B = bases currently held, P = alive players). Unchanged by the Lv6-8 expansion
+// to keep the confirmed population-cap rule and performance profile intact.
 export function getFactionCapMultiplier(playerCount) {
   if (playerCount <= 3) return 100;
   if (playerCount <= 6) return 96;

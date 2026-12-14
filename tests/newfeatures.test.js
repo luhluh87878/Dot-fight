@@ -278,3 +278,25 @@ test('Generated maps keep Lv8 circles from overlapping (centre distance >= 2 x L
     }
   }
 });
+
+test('Arrow hits: exactly 3 locked-arrow hits (shared across factions) kill a parked soldier', () => {
+  const e = match({ cardsA: ['ARCHER_CONVERSION'] });
+  const victim = e.addSoldier({ factionId: 'B', x: 700, y: 100 });
+  victim.arrowHits = 1; // as if hit earlier by another faction's arrow
+  const archer = e.addSoldier({ factionId: 'A', x: 721, y: 100 });
+  archer.isArcher = true;
+  archer.archerCooldown = 0;
+  // Keep the victim from colliding/moving so only arrows can kill it
+  victim.state = 'FROZEN';
+  const fire = () => {
+    archer.archerCooldown = 0;
+    e.step(DT);
+  };
+  fire();
+  run(e, 0.05);
+  assert.equal(victim.arrowHits, 2);
+  assert.ok(e.soldiers.has(victim.id));
+  archer.archerCooldown = 0;
+  run(e, 0.05);
+  assert.ok(!e.soldiers.has(victim.id), 'third cumulative hit kills');
+});
