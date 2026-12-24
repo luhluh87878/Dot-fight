@@ -249,7 +249,7 @@ test('Events #14, #15, #16, #17 & Rule A2: Selection passivity, re-ordering, aut
   const guard = engine.spawnGarrisonSoldier(gBase, true);
   const origX = guard.x;
   const origY = guard.y;
-  const bait = engine.addSoldier({ factionId: 'B', x: origX + 55, y: origY });
+  const bait = engine.addSoldier({ factionId: 'B', x: origX + 40, y: origY });
 
   engine.step(1 / 60);
   assert.equal(guard.state, 'AUTO_ATTACK');

@@ -19,7 +19,7 @@ export const GAME_CONFIG = {
   SOLDIER_DAMAGE: 1,
   SOLDIER_REPAIR: 1,
   SOLDIER_UPGRADE: 1,
-  AUTO_ATTACK_RANGE: 48, // surface-to-surface detection range while IDLE
+  AUTO_ATTACK_RANGE: 35, // surface-to-surface detection range while IDLE
   SQUARE_FORMATION_SPACING: 13.5,
 
   // Archer conversion card parameters
