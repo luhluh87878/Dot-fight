@@ -6,8 +6,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const STATS_FILE = process.env.STATS_FILE || path.resolve(process.cwd(), 'data', 'stats.json');
-const REDIS_URL = process.env.UPSTASH_REDIS_REST_URL || '';
-const REDIS_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN || '';
+const REDIS_URL = (process.env.UPSTASH_REDIS_REST_URL || '').trim().replace(/\/+$/, '');
+const REDIS_TOKEN = (process.env.UPSTASH_REDIS_REST_TOKEN || '').trim();
 const REDIS_KEY = 'dotrts:stats:v1';
 const SAVE_DEBOUNCE_MS = 5000;
 
