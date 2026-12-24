@@ -86,11 +86,6 @@ export function buildResultsStatsHtml(summary, myFactionId) {
       <div class="stats-kpi-val">第 ${me?.rank ?? '-'} 名</div>
       <div class="stats-kpi-sub">淘汰 ${me?.kills ?? 0} 位對手 · 最高 ${me?.peakSoldiers ?? 0} 兵</div>
     </div>
-    <div class="stats-kpi-card">
-      <div class="stats-kpi-label">戰場動態</div>
-      <div class="stats-kpi-val">${summary.baseTransfers} 次</div>
-      <div class="stats-kpi-sub">據點易主次數</div>
-    </div>
   </div>`;
 
   const soldierChart = lineChart({
@@ -185,7 +180,6 @@ function overviewSection(d) {
     <h3>戰場環境（${d.matches} 場）</h3>
     <div class="stats-kpi-grid">
       <div class="stats-kpi-card"><div class="stats-kpi-label">平均對局時間</div><div class="stats-kpi-val">${secs(e.avgDuration)}</div></div>
-      <div class="stats-kpi-card"><div class="stats-kpi-label">平均基地轉手次數</div><div class="stats-kpi-val">${num1(e.avgBaseTransfers)}</div><div class="stats-kpi-sub">含奪取中立據點</div></div>
       <div class="stats-kpi-card"><div class="stats-kpi-label">平均勝利士兵數</div><div class="stats-kpi-val">${num1(e.avgWinnerSoldiers)}</div></div>
     </div>
     <h3>玩家戰術與行為（${b.players} 位真人玩家）</h3>
