@@ -896,8 +896,13 @@ function returnToMainMenu(notifyServer = true) {
 // ---------------------------------------------------------------------------
 // Snapshot Ingestion & HUD Updates
 // ---------------------------------------------------------------------------
+const liveSoldierIdsScratch = new Set();
+let minimapDirty = true;
+let lastMinimapDrawAt = 0;
+
 function ingestSnapshot(snap, snapPositionsImmediately = false) {
   state.snapshot = snap;
+  minimapDirty = true;
 
   state.factionMap.clear();
   for (const f of snap.factions) {
@@ -925,11 +930,11 @@ function ingestSnapshot(snap, snapPositionsImmediately = false) {
   }
 
   // Reconcile smooth soldier interpolation state
-  const liveIds = new Set();
+  liveSoldierIdsScratch.clear();
   for (const tuple of snap.soldiers) {
     const [id, factionId, x, y, stateCode, archerFlag] = tuple;
     const isArcher = archerFlag === 1 || archerFlag === true;
-    liveIds.add(id);
+    liveSoldierIdsScratch.add(id);
     const existing = state.renderSoldiers.get(id);
     if (!existing || snapPositionsImmediately) {
       state.renderSoldiers.set(id, { x, y, tx: x, ty: y, factionId, stateCode, isArcher });
@@ -943,7 +948,7 @@ function ingestSnapshot(snap, snapPositionsImmediately = false) {
   }
 
   for (const oldId of state.renderSoldiers.keys()) {
-    if (!liveIds.has(oldId)) {
+    if (!liveSoldierIdsScratch.has(oldId)) {
       state.renderSoldiers.delete(oldId);
       state.selectedIds.delete(oldId);
     }
@@ -2210,50 +2215,90 @@ function drawBattlefield(dt) {
     }
   }
 
-  // 3. Draw Soldier Dots
+  // 3. Draw Soldier Dots (batched per faction & overlay layer to minimize Canvas draw calls)
   const sRad = GAME_CONFIG.SOLDIER_RADIUS;
+  const batches = drawBattlefield._batches || (drawBattlefield._batches = new Map());
+  for (const arr of batches.values()) arr.length = 0;
+  const selectedBatch = drawBattlefield._selected || (drawBattlefield._selected = []);
+  const frozenBatch = drawBattlefield._frozen || (drawBattlefield._frozen = []);
+  const archerBatch = drawBattlefield._archers || (drawBattlefield._archers = []);
+  selectedBatch.length = 0;
+  frozenBatch.length = 0;
+  archerBatch.length = 0;
+
   for (const [id, rs] of state.renderSoldiers.entries()) {
     if (!inView(rs.x, rs.y)) continue;
-    const f = state.factionMap.get(rs.factionId);
-    const color = f ? f.color : '#555555';
-    const isSelected = previewIds ? previewIds.has(id) : state.selectedIds.has(id);
-
-    if (isSelected) {
-      ctx.beginPath();
-      ctx.arc(rs.x, rs.y, sRad + 2.8, 0, Math.PI * 2);
-      ctx.fillStyle = '#FFFFFF';
-      ctx.fill();
-      ctx.strokeStyle = '#1B1D21';
-      ctx.lineWidth = 1.3;
-      ctx.stroke();
+    let fArr = batches.get(rs.factionId);
+    if (!fArr) {
+      fArr = [];
+      batches.set(rs.factionId, fArr);
     }
-
-    ctx.beginPath();
-    ctx.arc(rs.x, rs.y, sRad, 0, Math.PI * 2);
-    ctx.fillStyle = color;
-    ctx.fill();
-
-    // Subtle white center pinpoint for frozen soldiers so frozen status is clear without turning gray
+    fArr.push(rs);
+    if (previewIds ? previewIds.has(id) : state.selectedIds.has(id)) {
+      selectedBatch.push(rs);
+    }
     if (rs.stateCode === 3) {
-      ctx.beginPath();
-      ctx.arc(rs.x, rs.y, 1.5, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
-      ctx.fill();
+      frozenBatch.push(rs);
     } else if (rs.isArcher) {
-      // Archer marker: small white arrow glyph inside the dot
-      const a = sRad * 0.6;
-      ctx.beginPath();
+      archerBatch.push(rs);
+    }
+  }
+
+  if (selectedBatch.length > 0) {
+    const selR = sRad + 2.8;
+    ctx.beginPath();
+    for (let i = 0; i < selectedBatch.length; i++) {
+      const rs = selectedBatch[i];
+      ctx.moveTo(rs.x + selR, rs.y);
+      ctx.arc(rs.x, rs.y, selR, 0, Math.PI * 2);
+    }
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fill();
+    ctx.strokeStyle = '#1B1D21';
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+  }
+
+  for (const [fId, arr] of batches.entries()) {
+    if (arr.length === 0) continue;
+    const f = state.factionMap.get(fId);
+    ctx.fillStyle = f ? f.color : '#555555';
+    ctx.beginPath();
+    for (let i = 0; i < arr.length; i++) {
+      const rs = arr[i];
+      ctx.moveTo(rs.x + sRad, rs.y);
+      ctx.arc(rs.x, rs.y, sRad, 0, Math.PI * 2);
+    }
+    ctx.fill();
+  }
+
+  if (frozenBatch.length > 0) {
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.beginPath();
+    for (let i = 0; i < frozenBatch.length; i++) {
+      const rs = frozenBatch[i];
+      ctx.moveTo(rs.x + 1.5, rs.y);
+      ctx.arc(rs.x, rs.y, 1.5, 0, Math.PI * 2);
+    }
+    ctx.fill();
+  }
+
+  if (archerBatch.length > 0) {
+    const a = sRad * 0.6;
+    ctx.beginPath();
+    for (let i = 0; i < archerBatch.length; i++) {
+      const rs = archerBatch[i];
       ctx.moveTo(rs.x - a, rs.y);
       ctx.lineTo(rs.x + a, rs.y);
       ctx.moveTo(rs.x + a * 0.1, rs.y - a * 0.7);
       ctx.lineTo(rs.x + a, rs.y);
       ctx.lineTo(rs.x + a * 0.1, rs.y + a * 0.7);
-      ctx.strokeStyle = '#FFFFFF';
-      ctx.lineWidth = 1.1;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.stroke();
     }
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 1.1;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.stroke();
   }
 
   // 3.5. Draw Defense Tower Dots & Function Icons + Flying Gun-Tower Bullets
