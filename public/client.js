@@ -141,6 +141,16 @@ function formatMatchTime(totalSeconds) {
 }
 
 document.getElementById('modal-results-wrap')?.addEventListener('click', (e) => {
+  const addBtn = e.target.closest('[data-add-friend]');
+  if (addBtn) {
+    const toSub = addBtn.dataset.addFriend;
+    if (toSub) {
+      addBtn.disabled = true;
+      addBtn.textContent = '已邀';
+      sendWs({ type: 'SEND_FRIEND_REQUEST', toSub });
+    }
+    return;
+  }
   const btn = e.target.closest('[data-pane-btn]');
   if (!btn) return;
   const wrap = btn.closest('#modal-results-wrap');
@@ -590,10 +600,27 @@ async function sendWs(payload) {
 
 const AUTH_STORAGE_KEY = 'dot_rts_google_session_v1';
 let currentAuthUser = null;
+let currentSocialState = null;
+let lastLobbyState = null;
+
+function getSocialCtx() {
+  return {
+    mySub: currentAuthUser?.sub || null,
+    friendsSet: new Set((currentSocialState?.friends || []).map((f) => f.sub)),
+    outgoingSet: new Set(currentSocialState?.outgoingRequests || []),
+  };
+}
+
+function formatWinRateText(wins, games, rate) {
+  if (!games || games <= 0) return '對人戰 0 場';
+  return `對人戰 ${wins}勝/${games}場 (${rate}%)`;
+}
 
 function renderAuthWidget() {
   const pill = document.getElementById('auth-user-pill');
   const nameEl = document.getElementById('auth-user-name');
+  const wrEl = document.getElementById('auth-winrate-badge');
+  const reqBadge = document.getElementById('friends-req-badge');
   const avatarEl = document.getElementById('auth-user-avatar');
   const gsiBtn = document.getElementById('google-signin-btn');
   const devBtn = document.getElementById('btn-dev-google-login');
@@ -601,7 +628,20 @@ function renderAuthWidget() {
 
   if (currentAuthUser) {
     pill.classList.remove('hidden');
-    nameEl.textContent = currentAuthUser.name || currentAuthUser.email || 'Google 玩家';
+    const display = currentSocialState?.name || currentAuthUser.name || currentAuthUser.email || 'Google 玩家';
+    nameEl.textContent = display;
+    if (wrEl) {
+      wrEl.textContent = formatWinRateText(
+        currentSocialState?.pvpWins ?? 0,
+        currentSocialState?.pvpGames ?? 0,
+        currentSocialState?.winRate ?? 0
+      );
+    }
+    if (reqBadge) {
+      const cnt = (currentSocialState?.incomingRequests || []).length;
+      reqBadge.textContent = String(cnt);
+      reqBadge.classList.toggle('hidden', cnt === 0);
+    }
     if (currentAuthUser.picture) {
       avatarEl.src = currentAuthUser.picture;
       avatarEl.classList.remove('hidden');
@@ -613,6 +653,86 @@ function renderAuthWidget() {
   } else {
     pill.classList.add('hidden');
   }
+}
+
+async function saveCustomDisplayName(newName) {
+  const token = localStorage.getItem(AUTH_STORAGE_KEY);
+  if (!token) return;
+  try {
+    const res = await fetch(`${API_BASE}/api/auth/name`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ name: newName }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      showToast(data.error || '改名失敗');
+      return;
+    }
+    if (currentAuthUser) currentAuthUser.name = data.name;
+    if (data.social) currentSocialState = data.social;
+    renderAuthWidget();
+    renderFriendsModal();
+    showToast(`已更新名稱為：${data.name}`);
+  } catch {
+    showToast('無法連接伺服器');
+  }
+}
+
+function renderFriendsModal() {
+  const content = document.getElementById('friends-content');
+  if (!content) return;
+  if (!currentAuthUser) {
+    content.innerHTML = '<p class="stats-empty">請先登入帳號以使用好友與勝率功能。</p>';
+    return;
+  }
+  const s = currentSocialState || { name: currentAuthUser.name, pvpWins: 0, pvpGames: 0, winRate: null, friends: [], incomingRequests: [] };
+  const escHtml = (v) => String(v || '').replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]);
+  const myWr = formatWinRateText(s.pvpWins, s.pvpGames, s.winRate);
+
+  const reqHtml = s.incomingRequests.length
+    ? s.incomingRequests
+        .map(
+          (r) => `<div class="friends-row">
+            <div><strong>${escHtml(r.fromName)}</strong><div class="friends-row-meta">向你送出交友邀請</div></div>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="btn btn-primary btn-xs" data-accept-friend="${escHtml(r.fromSub)}">接受</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-decline-friend="${escHtml(r.fromSub)}">拒絕</button>
+            </div>
+          </div>`
+        )
+        .join('')
+    : '<p class="rules-note">目前沒有待處理的交友邀請。</p>';
+
+  const friendsHtml = s.friends.length
+    ? s.friends
+        .map(
+          (f) => `<div class="friends-row">
+            <div>
+              <strong>${escHtml(f.name)}</strong>
+              <span class="stats-tag${f.online ? ' top' : ' muted'}">${f.online ? '線上' : '離線'}</span>
+              <div class="friends-row-meta">${formatWinRateText(f.pvpWins, f.pvpGames, f.winRate)}</div>
+            </div>
+          </div>`
+        )
+        .join('')
+    : '<p class="rules-note">尚無好友。可在自訂房間大廳或結算畫面點擊玩家旁的「+」發送交友邀請。</p>';
+
+  content.innerHTML = `
+    <h3>我的帳號與對人戰勝率</h3>
+    <div class="friends-rename-bar">
+      <input id="friends-rename-input" type="text" maxlength="20" value="${escHtml(s.name)}" placeholder="輸入自訂玩家名稱" />
+      <button id="btn-friends-save-name" type="button" class="btn btn-primary btn-sm">儲存名稱</button>
+    </div>
+    <p class="rules-note">目前戰績：<strong>${myWr}</strong>（僅統計真人對真人的已完成多人對局）</p>
+    <h3>收到的交友邀請（${s.incomingRequests.length}）</h3>
+    ${reqHtml}
+    <h3>好友列表（${s.friends.length}）</h3>
+    ${friendsHtml}
+  `;
 }
 
 function handleActiveMatchRecovery(activeMatch) {
@@ -648,7 +768,9 @@ async function loginWithGoogleToken(bodyPayload) {
     }
     localStorage.setItem(AUTH_STORAGE_KEY, data.sessionToken);
     currentAuthUser = data.user;
+    currentSocialState = data.social || null;
     renderAuthWidget();
+    openRemoteStream();
     showToast(`歡迎回來，${currentAuthUser.name}`);
     handleActiveMatchRecovery(data.activeMatch);
   } catch {
@@ -668,7 +790,9 @@ async function initGoogleAuth() {
         const meData = await meRes.json();
         if (meData.ok) {
           currentAuthUser = meData.user;
+          currentSocialState = meData.social || null;
           renderAuthWidget();
+          openRemoteStream();
           handleActiveMatchRecovery(meData.activeMatch);
         }
       } else {
@@ -717,9 +841,51 @@ document.getElementById('btn-dev-google-login')?.addEventListener('click', () =>
 document.getElementById('btn-auth-logout')?.addEventListener('click', () => {
   localStorage.removeItem(AUTH_STORAGE_KEY);
   currentAuthUser = null;
+  currentSocialState = null;
   renderAuthWidget();
   showToast('已登出 Google 帳號');
   initGoogleAuth();
+});
+
+document.getElementById('btn-rename-user')?.addEventListener('click', () => {
+  if (!currentAuthUser) return;
+  const cur = currentSocialState?.name || currentAuthUser.name || '';
+  const next = window.prompt('請輸入新的玩家名稱（最多 20 字）：', cur);
+  if (next !== null && next.trim()) {
+    saveCustomDisplayName(next.trim());
+  }
+});
+
+document.getElementById('btn-open-friends-menu')?.addEventListener('click', () => {
+  const ov = document.getElementById('friends-overlay');
+  if (!ov) return;
+  ov.classList.remove('hidden');
+  renderFriendsModal();
+});
+
+document.getElementById('btn-close-friends')?.addEventListener('click', () => {
+  document.getElementById('friends-overlay')?.classList.add('hidden');
+});
+
+document.getElementById('friends-overlay')?.addEventListener('click', (e) => {
+  if (e.target === e.currentTarget) e.currentTarget.classList.add('hidden');
+});
+
+document.getElementById('friends-content')?.addEventListener('click', (e) => {
+  if (e.target.id === 'btn-friends-save-name') {
+    const val = document.getElementById('friends-rename-input')?.value?.trim();
+    if (val) saveCustomDisplayName(val);
+    return;
+  }
+  const acc = e.target.closest('[data-accept-friend]');
+  if (acc) {
+    sendWs({ type: 'ACCEPT_FRIEND_REQUEST', fromSub: acc.dataset.acceptFriend });
+    return;
+  }
+  const dec = e.target.closest('[data-decline-friend]');
+  if (dec) {
+    sendWs({ type: 'DECLINE_FRIEND_REQUEST', fromSub: dec.dataset.declineFriend });
+  }
 });
 
 window.addEventListener('pagehide', () => {
@@ -733,6 +899,7 @@ function handleServerMessage(msg) {
       state.myFactionId = msg.factionId;
       state.reconnectToken = msg.reconnectToken;
       state.mode = msg.lobby.mode;
+      lastLobbyState = msg.lobby;
       saveSession(msg.roomId, msg.factionId, msg.reconnectToken, state.mode);
       renderLobby(msg.lobby);
       menuSetupView.classList.add('hidden');
@@ -741,7 +908,58 @@ function handleServerMessage(msg) {
     }
 
     case 'LOBBY_UPDATED': {
+      lastLobbyState = msg.lobby;
       renderLobby(msg.lobby);
+      break;
+    }
+
+    case 'SOCIAL_UPDATED': {
+      currentSocialState = msg.social || null;
+      renderAuthWidget();
+      const fov = document.getElementById('friends-overlay');
+      if (fov && !fov.classList.contains('hidden')) renderFriendsModal();
+      if (lastLobbyState && !lobbyWaitingView.classList.contains('hidden')) {
+        renderLobby(lastLobbyState);
+      }
+      break;
+    }
+
+    case 'TOAST': {
+      if (msg.message) showToast(msg.message);
+      break;
+    }
+
+    case 'ROOM_INVITE': {
+      showModal({
+        title: '自訂房間邀請',
+        description: `${msg.fromName || '好友'} 邀請你加入自訂房間 ${msg.roomId}`,
+        buttons: [
+          {
+            label: '接受加入',
+            primary: true,
+            onClick: () => {
+              hideModal();
+              sendWs({
+                type: 'ACCEPT_ROOM_INVITE',
+                roomId: msg.roomId,
+                fromSub: msg.fromSub,
+              });
+            },
+          },
+          {
+            label: '拒絕',
+            primary: false,
+            onClick: () => {
+              hideModal();
+              sendWs({
+                type: 'DECLINE_ROOM_INVITE',
+                roomId: msg.roomId,
+                fromSub: msg.fromSub,
+              });
+            },
+          },
+        ],
+      });
       break;
     }
 
@@ -1001,6 +1219,8 @@ function ingestSnapshot(snap, snapPositionsImmediately = false) {
       })
       .join('');
 
+    const socialCtx = getSocialCtx();
+    const escHtml = (v) => String(v || '').replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]);
     const itemsHtml = timelineFactions
       .map((f) => {
         const isWinner = f.id === snap.winnerFactionId || !f.eliminated;
@@ -1012,13 +1232,24 @@ function ingestSnapshot(snap, snapPositionsImmediately = false) {
         const statusBadge = isWinner
           ? '<span class="results-status-badge results-status-win">勝利存活</span>'
           : '<span class="results-status-badge results-status-dead">已淘汰</span>';
+        const namePart = f.displayName && !f.isAI ? ` · ${escHtml(f.displayName)}` : '';
         const roleTag = f.id === state.myFactionId ? '（你）' : f.isAI ? ' (AI)' : '';
+        let addBtnHtml = '';
+        if (socialCtx.mySub && f.userId && f.userId !== socialCtx.mySub && !f.isAI) {
+          if (socialCtx.friendsSet.has(f.userId)) {
+            addBtnHtml = '<span class="stats-tag">好友</span>';
+          } else if (socialCtx.outgoingSet.has(f.userId)) {
+            addBtnHtml = '<button type="button" class="friend-add-btn" disabled>已邀</button>';
+          } else {
+            addBtnHtml = `<button type="button" class="friend-add-btn" data-add-friend="${escHtml(f.userId)}" title="送出交友邀請">+</button>`;
+          }
+        }
         const peakBases = f.maxBaseCount ?? f.baseCount ?? 0;
         return `<div class="timeline-item ${isWinner ? 'is-winner' : ''}">
           <span class="timeline-item-node" style="background:${f.color}"></span>
           <div class="timeline-item-left">
             <span class="timeline-time-tag">${eventTime}</span>
-            <span>陣營 ${f.id}${roleTag}</span>
+            <span>陣營 ${f.id}${namePart}${roleTag}${addBtnHtml}</span>
             ${statusBadge}
           </div>
           <div class="timeline-item-meta">
@@ -1042,7 +1273,7 @@ function ingestSnapshot(snap, snapPositionsImmediately = false) {
         <button type="button" class="rules-tab" data-pane-btn="stats">統計</button>
       </div>
       <div class="results-pane" data-pane="timeline">${timelineHtml}</div>
-      <div class="results-pane hidden" data-pane="stats">${buildResultsStatsHtml(snap.summary, state.myFactionId)}</div>`;
+      <div class="results-pane hidden" data-pane="stats">${buildResultsStatsHtml(snap.summary, state.myFactionId, socialCtx)}</div>`;
 
     showModal({
       title: isMe ? `勝利！陣營 ${snap.winnerFactionId} 稱霸戰場` : `對局結算 · 陣營 ${snap.winnerFactionId || '-'} 獲勝`,
@@ -1236,7 +1467,10 @@ function updateHud() {
   const myFaction = state.factionMap.get(state.myFactionId);
   if (myFaction) {
     document.getElementById('hud-my-dot').style.backgroundColor = myFaction.color;
-    document.getElementById('hud-my-code').textContent = `陣營 ${myFaction.id}`;
+    document.getElementById('hud-my-code').textContent =
+      myFaction.displayName && !myFaction.isAI
+        ? `陣營 ${myFaction.id} · ${myFaction.displayName}`
+        : `陣營 ${myFaction.id}`;
     document.getElementById('hud-pop-text').textContent = `${myFaction.soldierCount} / ${myFaction.populationCap}`;
     document.getElementById('hud-base-text').textContent = `${myFaction.baseCount}`;
 
@@ -2718,6 +2952,7 @@ function renderLobby(lobby) {
   document.getElementById('lobby-room-code').textContent = lobby.roomId;
   document.getElementById('lobby-my-faction').textContent = `你的陣營：${state.myFactionId}`;
 
+  const socialCtx = getSocialCtx();
   const list = document.getElementById('lobby-slots-list');
   list.innerHTML = '';
   for (const s of lobby.slots) {
@@ -2728,14 +2963,87 @@ function renderLobby(lobby) {
     dot.style.backgroundColor = s.color;
     const txt = document.createElement('span');
     txt.textContent = s.connected
-      ? `${s.factionId} · 已連線`
+      ? `${s.factionId} · ${s.displayName || '已連線'}`
       : lobby.aiFill
         ? `${s.factionId} · AI 候補`
         : `${s.factionId} · 等待中`;
     if (!s.connected) txt.style.color = 'var(--text-muted)';
     card.appendChild(dot);
     card.appendChild(txt);
+
+    if (socialCtx.mySub && s.connected && s.userId && s.userId !== socialCtx.mySub) {
+      if (socialCtx.friendsSet.has(s.userId)) {
+        const tag = document.createElement('span');
+        tag.className = 'stats-tag';
+        tag.textContent = '好友';
+        card.appendChild(tag);
+      } else {
+        const addBtn = document.createElement('button');
+        addBtn.type = 'button';
+        addBtn.className = 'friend-add-btn';
+        if (socialCtx.outgoingSet.has(s.userId)) {
+          addBtn.textContent = '已邀';
+          addBtn.disabled = true;
+        } else {
+          addBtn.textContent = '+';
+          addBtn.title = '送出交友邀請';
+          addBtn.addEventListener('click', () => {
+            addBtn.disabled = true;
+            addBtn.textContent = '已邀';
+            sendWs({ type: 'SEND_FRIEND_REQUEST', toSub: s.userId });
+          });
+        }
+        card.appendChild(addBtn);
+      }
+    }
     list.appendChild(card);
+  }
+
+  // Friend invitations inside custom room lobby
+  const invGroup = document.getElementById('lobby-friends-invite-group');
+  const invList = document.getElementById('lobby-friends-invite-list');
+  if (invGroup && invList) {
+    if (currentAuthUser && currentSocialState) {
+      invGroup.classList.remove('hidden');
+      invList.innerHTML = '';
+      const friends = currentSocialState.friends || [];
+      if (friends.length === 0) {
+        const empty = document.createElement('span');
+        empty.className = 'rules-note';
+        empty.textContent = '尚無好友可邀請';
+        invList.appendChild(empty);
+      } else {
+        const inRoomSubs = new Set(lobby.slots.filter((sl) => sl.connected && sl.userId).map((sl) => sl.userId));
+        for (const f of friends) {
+          const item = document.createElement('div');
+          item.className = 'lobby-friend-invite-item';
+          const nameSpan = document.createElement('span');
+          nameSpan.textContent = `${f.name}${f.online ? '' : '（離線）'}`;
+          if (!f.online) nameSpan.style.color = 'var(--text-muted)';
+          item.appendChild(nameSpan);
+
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'btn btn-secondary btn-xs';
+          if (inRoomSubs.has(f.sub)) {
+            btn.textContent = '已在房內';
+            btn.disabled = true;
+          } else if (!f.online) {
+            btn.textContent = '離線';
+            btn.disabled = true;
+          } else {
+            btn.textContent = '邀請';
+            btn.addEventListener('click', () => {
+              sendWs({ type: 'INVITE_FRIEND_TO_ROOM', friendSub: f.sub });
+            });
+          }
+          item.appendChild(btn);
+          invList.appendChild(item);
+        }
+      }
+    } else {
+      invGroup.classList.add('hidden');
+    }
   }
 
   const isHost = state.myFactionId === lobby.hostFactionId;

@@ -495,3 +495,54 @@ test('Archer team arrow cap: max 3 simultaneous arrows from same team per target
   e2.step(DT);
   assert.equal(e2.arrows.size, 2, 'only 2 arrows fired when target already has 1 hit');
 });
+
+import { UserStore, formatWinRate } from '../server/users.js';
+
+test('UserStore: rename, friend request accept/decline, and human-vs-human win rate', () => {
+  const us = new UserStore();
+  us.ensureUser('u1', 'Alice');
+  us.ensureUser('u2', 'Bob');
+  us.ensureUser('u3', 'Carol');
+
+  // Rename
+  assert.equal(us.setDisplayName('u1', '').ok, false);
+  assert.equal(us.setDisplayName('u1', '阿明').ok, true);
+  assert.equal(us.getDisplayName('u1'), '阿明');
+
+  // Friend request decline then accept
+  assert.equal(us.sendFriendRequest('u1', 'u2').ok, true);
+  assert.equal(us.getSocialState('u2').incomingRequests.length, 1);
+  assert.equal(us.declineFriendRequest('u2', 'u1').ok, true);
+  assert.equal(us.areFriends('u1', 'u2'), false);
+
+  assert.equal(us.sendFriendRequest('u1', 'u2').ok, true);
+  assert.equal(us.acceptFriendRequest('u2', 'u1').ok, true);
+  assert.equal(us.areFriends('u1', 'u2'), true);
+
+  // PvP win rate: 1 human + AI must NOT count; >= 2 humans counts
+  const aiOnly = {
+    winnerFactionId: 'A',
+    factions: [
+      { id: 'A', isAI: false, rank: 1 },
+      { id: 'B', isAI: true, rank: 2 },
+    ],
+  };
+  assert.equal(us.recordPvpMatch(aiOnly, new Map([['A', 'u1']])), false);
+
+  const pvp = {
+    winnerFactionId: 'A',
+    factions: [
+      { id: 'A', isAI: false, rank: 1 },
+      { id: 'B', isAI: false, rank: 2 },
+    ],
+  };
+  assert.equal(us.recordPvpMatch(pvp, new Map([['A', 'u1'], ['B', 'u2']])), true);
+  const s1 = us.getSocialState('u1', (id) => id === 'u2');
+  assert.equal(s1.pvpWins, 1);
+  assert.equal(s1.pvpGames, 1);
+  assert.equal(s1.winRate, 100);
+  assert.equal(s1.friends[0].online, true);
+  assert.equal(s1.friends[0].pvpGames, 1);
+  assert.equal(s1.friends[0].winRate, 0);
+  assert.equal(formatWinRate(1, 3), 33.3);
+});

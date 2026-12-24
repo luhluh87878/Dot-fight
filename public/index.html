@@ -62,6 +62,13 @@
               <div id="auth-user-pill" class="auth-user-pill hidden">
                 <img id="auth-user-avatar" class="auth-avatar hidden" alt="" />
                 <span id="auth-user-name">玩家</span>
+                <span id="auth-winrate-badge" class="auth-winrate-badge">對人戰 0 場</span>
+                <button id="btn-rename-user" class="btn btn-secondary btn-sm" style="padding: 2px 7px; font-size: 0.72rem;" type="button">
+                  改名
+                </button>
+                <button id="btn-open-friends-menu" class="btn btn-secondary btn-sm" style="padding: 2px 7px; font-size: 0.72rem;" type="button">
+                  好友 <span id="friends-req-badge" class="friends-req-badge hidden">0</span>
+                </button>
                 <button id="btn-auth-logout" class="btn btn-secondary btn-sm" style="padding: 2px 7px; font-size: 0.72rem;" type="button">
                   登出
                 </button>
@@ -478,6 +485,20 @@
 
     <!-- In-battle elimination notices -->
     <div id="notice-feed" class="notice-feed" aria-live="polite"></div>
+
+    <!-- Friends, Invitations & Win Rate Overlay -->
+    <div id="friends-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="friends-modal-title">
+      <section class="rules-shell">
+        <header class="rules-header">
+          <div>
+            <h2 id="friends-modal-title">好友與對戰勝率</h2>
+            <p class="menu-subtitle">僅登入使用者可使用；可在自訂房間大廳邀請好友加入</p>
+          </div>
+          <button id="btn-close-friends" class="btn btn-secondary btn-sm" type="button">關閉</button>
+        </header>
+        <div id="friends-content" class="rules-content"></div>
+      </section>
+    </div>
 
     <!-- Modal for Victory / Elimination / Simulated Offline Reconnect -->
     <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">

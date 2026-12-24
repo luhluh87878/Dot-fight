@@ -1732,3 +1732,89 @@ input[type='range'] {
 #btn-copy-reconnect {
   display: none !important;
 }
+
+/* ---- Friends, Rename, Win Rate & Lobby Invites ---- */
+#friends-overlay { z-index: 82; }
+.auth-winrate-badge {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(27, 29, 33, 0.08);
+  color: var(--ink, #1b1d21);
+  white-space: nowrap;
+}
+.friends-req-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #d93829;
+  color: #fff;
+  font-size: 0.68rem;
+  font-weight: 700;
+  margin-left: 2px;
+}
+.lobby-friends-invite-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+.lobby-friend-invite-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #fff;
+  border: 1px solid rgba(27, 29, 33, 0.12);
+  border-radius: 9px;
+  padding: 5px 9px;
+  font-size: 0.8rem;
+}
+.friend-add-btn {
+  border: 1px solid rgba(27, 29, 33, 0.22);
+  background: #fff;
+  color: var(--ink, #1b1d21);
+  border-radius: 999px;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  font-size: 0.78rem;
+  font-weight: 800;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 4px;
+}
+.friend-add-btn:hover { background: var(--ink, #1b1d21); color: #fff; }
+.friend-add-btn:disabled { opacity: 0.5; cursor: default; }
+.friends-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  background: #fff;
+  border: 1px solid rgba(27, 29, 33, 0.1);
+  border-radius: 10px;
+  margin-bottom: 6px;
+}
+.friends-row-meta { font-size: 0.78rem; color: #6b6f78; }
+.friends-rename-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+.friends-rename-bar input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid rgba(27, 29, 33, 0.18);
+  border-radius: 9px;
+  font-size: 0.88rem;
+}

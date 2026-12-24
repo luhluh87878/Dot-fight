@@ -71,10 +71,19 @@ function lineChart({ title, times, series, factions, myId, yLabel }) {
 }
 
 /** Builds the 「統計」 pane shown in the results modal from `snapshot.summary`. */
-export function buildResultsStatsHtml(summary, myFactionId) {
+export function buildResultsStatsHtml(summary, myFactionId, socialCtx = null) {
   if (!summary) return '<p class="stats-empty">本場沒有可用的統計資料。</p>';
   const factions = summary.factions;
   const me = factions.find((f) => f.id === myFactionId) || factions[0];
+  const nameTag = (f) => (f.displayName && !f.isAI ? ` · ${esc(f.displayName)}` : '');
+  const friendBtn = (f) => {
+    if (!socialCtx?.mySub || !f.userId || f.userId === socialCtx.mySub || f.isAI) return '';
+    if (socialCtx.friendsSet?.has(f.userId)) return '<span class="stats-tag">好友</span>';
+    if (socialCtx.outgoingSet?.has(f.userId)) {
+      return '<button type="button" class="friend-add-btn" disabled>已邀</button>';
+    }
+    return `<button type="button" class="friend-add-btn" data-add-friend="${esc(f.userId)}" title="送出交友邀請">+</button>`;
+  };
   const kpiHtml = `<div class="stats-kpi-grid">
     <div class="stats-kpi-card">
       <div class="stats-kpi-label">本場時長</div>
@@ -82,7 +91,7 @@ export function buildResultsStatsHtml(summary, myFactionId) {
       <div class="stats-kpi-sub">${summary.playerCount} 陣營對戰</div>
     </div>
     <div class="stats-kpi-card">
-      <div class="stats-kpi-label">你的表現（陣營 ${esc(me?.id || '-')}）</div>
+      <div class="stats-kpi-label">你的表現（陣營 ${esc(me?.id || '-')}${me ? nameTag(me) : ''}）</div>
       <div class="stats-kpi-val">第 ${me?.rank ?? '-'} 名</div>
       <div class="stats-kpi-sub">淘汰 ${me?.kills ?? 0} 位對手 · 最高 ${me?.peakSoldiers ?? 0} 兵</div>
     </div>
@@ -114,7 +123,7 @@ export function buildResultsStatsHtml(summary, myFactionId) {
       const topTag = top ? '<span class="stats-tag top">前 20%</span>' : '';
       return `<tr class="${top ? 'is-top' : ''}">
         <td><span class="stats-rank-pill${top ? ' top' : ''}">${i + 1}</span></td>
-        <td><i class="stats-dot" style="background:${f.color}"></i>陣營 ${esc(f.id)}${roleTag}${topTag}</td>
+        <td><i class="stats-dot" style="background:${f.color}"></i>陣營 ${esc(f.id)}${nameTag(f)}${roleTag}${topTag}${friendBtn(f)}</td>
         <td class="num"><strong>${f.kills}</strong></td>
         <td class="num">第 ${f.rank} 名</td>
       </tr>`;
@@ -126,7 +135,7 @@ export function buildResultsStatsHtml(summary, myFactionId) {
     .map(
       (f, i) => `<div class="stats-topcards">
         <div class="stats-topcards-head">
-          <span><i class="stats-dot" style="background:${f.color}"></i>擊殺第 ${i + 1} 名 · 陣營 ${esc(f.id)}</span>
+          <span><i class="stats-dot" style="background:${f.color}"></i>擊殺第 ${i + 1} 名 · 陣營 ${esc(f.id)}${nameTag(f)}</span>
           <span class="stats-tag top">淘汰 ${f.kills} 位對手</span>
         </div>
         <div class="stats-card-chips">${f.cards

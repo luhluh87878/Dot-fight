@@ -8,6 +8,7 @@ import { AIController } from '../shared/ai.js';
 import { GAME_CONFIG, getFactionColor, indexToFactionCode } from '../shared/config.js';
 import { GameEngine } from '../shared/engine.js';
 import { statsStore } from './stats.js';
+import { userStore } from './users.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -28,6 +29,7 @@ const MIME_TYPES = {
   '.css': 'text/css; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
 };
@@ -36,6 +38,32 @@ const MIME_TYPES = {
 // Google Account Session & Active Match Auto-Recovery Registry
 // ---------------------------------------------------------------------------
 const userActiveMatches = new Map(); // googleSub -> { roomId, factionId, reconnectToken }
+
+function isUserOnline(userId) {
+  if (!userId) return false;
+  for (const conn of connections.values()) {
+    if (conn.userId === userId && conn.isOpen()) return true;
+  }
+  return false;
+}
+
+function sendToUser(userId, payload) {
+  if (!userId) return 0;
+  let sent = 0;
+  for (const conn of connections.values()) {
+    if (conn.userId === userId && conn.isOpen()) {
+      conn.send(payload);
+      sent++;
+    }
+  }
+  return sent;
+}
+
+function pushSocialStateToUser(userId) {
+  if (!userId) return;
+  const social = userStore.getSocialState(userId, isUserOnline);
+  if (social) sendToUser(userId, { type: 'SOCIAL_UPDATED', social });
+}
 
 function signSessionToken(user) {
   const payload = Buffer.from(
@@ -105,6 +133,7 @@ function getActiveMatchForUser(userId) {
 function bindUserToSlot(userId, room, slot) {
   if (!userId || !room || !slot || room.mode === 'SANDBOX') return;
   slot.userId = userId;
+  slot.displayName = userStore.getDisplayName(userId);
   userActiveMatches.set(userId, {
     roomId: room.id,
     factionId: slot.factionId,
@@ -282,6 +311,14 @@ class Room {
         color: s.color,
         isAI: s.isAI,
         connected: s.connected,
+        userId: s.userId || null,
+        displayName: s.isAI
+          ? 'AI'
+          : s.userId
+            ? userStore.getDisplayName(s.userId)
+            : s.connected
+              ? '訪客'
+              : '',
       })),
     };
   }
@@ -343,6 +380,12 @@ class Room {
       id: s.factionId,
       color: s.color,
       isAI: s.isAI,
+      userId: s.isAI ? null : s.userId || null,
+      displayName: s.isAI
+        ? 'AI'
+        : s.userId
+          ? userStore.getDisplayName(s.userId)
+          : '訪客',
       online: s.isAI || s.connected || this.mode === 'SANDBOX',
       reconnectToken: s.token,
     }));
@@ -389,8 +432,17 @@ class Room {
             if (sl.userId) clearUserActiveMatchIfMatches(sl.userId, this.id);
           }
           if (this.mode === 'MULTIPLAYER') {
+            const summary = this.engine.getMatchSummary();
             const humanIds = new Set(this.slots.filter((sl) => !sl.isAI).map((sl) => sl.factionId));
-            statsStore.record(this.engine.getMatchSummary(), humanIds);
+            statsStore.record(summary, humanIds);
+            const factionToSub = new Map(
+              this.slots.filter((sl) => !sl.isAI && sl.userId).map((sl) => [sl.factionId, sl.userId])
+            );
+            if (userStore.recordPvpMatch(summary, factionToSub)) {
+              for (const sub of factionToSub.values()) {
+                pushSocialStateToUser(sub);
+              }
+            }
           }
           this.broadcast({
             type: 'SNAPSHOT',
@@ -931,6 +983,164 @@ function handleClientMessage(conn, msg) {
       break;
     }
 
+    case 'SEND_FRIEND_REQUEST': {
+      if (!conn.userId) {
+        conn.send({ type: 'ERROR', message: '請先登入帳號才能新增好友。' });
+        return;
+      }
+      const toSub = String(msg.toSub || '').trim();
+      const res = userStore.sendFriendRequest(conn.userId, toSub);
+      if (!res.ok) {
+        conn.send({ type: 'ERROR', message: res.error || '無法發送交友邀請。' });
+        return;
+      }
+      pushSocialStateToUser(conn.userId);
+      pushSocialStateToUser(toSub);
+      const targetName = userStore.getDisplayName(toSub);
+      const fromName = userStore.getDisplayName(conn.userId);
+      if (res.autoAccepted) {
+        conn.send({ type: 'TOAST', message: `已與 ${targetName} 成為好友` });
+        sendToUser(toSub, { type: 'TOAST', message: `已與 ${fromName} 成為好友` });
+      } else {
+        conn.send({ type: 'TOAST', message: `已對 ${targetName} 送出交友邀請` });
+        sendToUser(toSub, { type: 'TOAST', message: `${fromName} 想加你為好友` });
+      }
+      break;
+    }
+
+    case 'ACCEPT_FRIEND_REQUEST': {
+      if (!conn.userId) return;
+      const fromSub = String(msg.fromSub || '').trim();
+      const res = userStore.acceptFriendRequest(conn.userId, fromSub);
+      if (!res.ok) {
+        conn.send({ type: 'ERROR', message: res.error || '無法接受邀請。' });
+        return;
+      }
+      pushSocialStateToUser(conn.userId);
+      pushSocialStateToUser(fromSub);
+      sendToUser(fromSub, {
+        type: 'TOAST',
+        message: `${userStore.getDisplayName(conn.userId)} 已接受你的好友邀請`,
+      });
+      break;
+    }
+
+    case 'DECLINE_FRIEND_REQUEST': {
+      if (!conn.userId) return;
+      const fromSub = String(msg.fromSub || '').trim();
+      userStore.declineFriendRequest(conn.userId, fromSub);
+      pushSocialStateToUser(conn.userId);
+      pushSocialStateToUser(fromSub);
+      break;
+    }
+
+    case 'INVITE_FRIEND_TO_ROOM': {
+      if (!conn.userId) {
+        conn.send({ type: 'ERROR', message: '請先登入帳號才能邀請好友。' });
+        return;
+      }
+      const room = rooms.get(conn.roomId);
+      if (!room || room.mode !== 'MULTIPLAYER' || room.status !== 'LOBBY') {
+        conn.send({ type: 'ERROR', message: '只能在自訂房間大廳邀請好友。' });
+        return;
+      }
+      const friendSub = String(msg.friendSub || '').trim();
+      if (!userStore.areFriends(conn.userId, friendSub)) {
+        conn.send({ type: 'ERROR', message: '對方尚未成為你的好友。' });
+        return;
+      }
+      if (room.slots.some((s) => s.connected && s.userId === friendSub)) {
+        conn.send({ type: 'ERROR', message: '該好友已經在房間內。' });
+        return;
+      }
+      const friendName = userStore.getDisplayName(friendSub);
+      const fromName = userStore.getDisplayName(conn.userId);
+      const sent = sendToUser(friendSub, {
+        type: 'ROOM_INVITE',
+        roomId: room.id,
+        fromSub: conn.userId,
+        fromName,
+      });
+      if (sent === 0) {
+        conn.send({ type: 'ERROR', message: `${friendName} 目前未在線上。` });
+        return;
+      }
+      conn.send({ type: 'TOAST', message: `已邀請 ${friendName} 加入房間 ${room.id}` });
+      break;
+    }
+
+    case 'ACCEPT_ROOM_INVITE': {
+      if (!conn.userId) {
+        conn.send({ type: 'ERROR', message: '請先登入帳號。' });
+        return;
+      }
+      const code = String(msg.roomId || '')
+        .trim()
+        .toUpperCase();
+      const room = rooms.get(code);
+      if (!room || room.mode !== 'MULTIPLAYER' || room.status !== 'LOBBY') {
+        conn.send({ type: 'ERROR', message: '該房間已經開始對局或不存在。' });
+        return;
+      }
+      if (room.slots.some((s) => s.connected && s.userId === conn.userId)) {
+        return;
+      }
+      detachConnectionFromCurrentRoom(conn, false);
+
+      // Prefer replacing an unoccupied/AI slot; if all slots are occupied by humans, add a new slot (up to 40).
+      let targetSlot = room.slots.find((s) => !s.connected);
+      if (!targetSlot) {
+        if (room.slots.length >= 40) {
+          conn.send({ type: 'ERROR', message: '房間已達 40 人上限。' });
+          return;
+        }
+        const idx = room.slots.length;
+        const fId = indexToFactionCode(idx);
+        targetSlot = {
+          factionId: fId,
+          index: idx,
+          color: getFactionColor(idx),
+          isAI: false,
+          token: generateToken(fId),
+          conn: null,
+          connected: false,
+          userId: null,
+          displayName: '',
+        };
+        room.slots.push(targetSlot);
+        room.maxPlayers = room.slots.length;
+      }
+
+      targetSlot.conn = conn;
+      targetSlot.connected = true;
+      targetSlot.isAI = false;
+      conn.roomId = room.id;
+      conn.factionId = targetSlot.factionId;
+      bindUserToSlot(conn.userId, room, targetSlot);
+      room.lastActiveAt = Date.now();
+
+      conn.send({
+        type: 'ROOM_JOINED',
+        roomId: room.id,
+        factionId: targetSlot.factionId,
+        reconnectToken: targetSlot.token,
+        lobby: room.getLobbyState(),
+      });
+      room.broadcast({ type: 'LOBBY_UPDATED', lobby: room.getLobbyState() });
+      break;
+    }
+
+    case 'DECLINE_ROOM_INVITE': {
+      if (!conn.userId) return;
+      const fromSub = String(msg.fromSub || '').trim();
+      const myName = userStore.getDisplayName(conn.userId);
+      sendToUser(fromSub, {
+        type: 'TOAST',
+        message: `${myName} 已拒絕加入房間`,
+      });
+      break;
+    }
+
     default:
       break;
   }
@@ -1011,18 +1221,78 @@ const server = http.createServer((req, res) => {
       res.end(JSON.stringify({ ok: false, error: 'Unauthorized' }));
       return;
     }
+    userStore.ensureUser(user.sub, user.name);
     const activeMatch = getActiveMatchForUser(user.sub);
     if (activeMatch && activeMatch.eliminated) {
       userActiveMatches.delete(user.sub);
     }
+    const social = userStore.getSocialState(user.sub, isUserOnline);
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(
       JSON.stringify({
         ok: true,
-        user: { sub: user.sub, name: user.name, email: user.email, picture: user.picture },
+        user: {
+          sub: user.sub,
+          name: social?.name || user.name,
+          email: user.email,
+          picture: user.picture,
+        },
+        social,
         activeMatch,
       })
     );
+    return;
+  }
+
+  if (pathname === '/api/auth/name' && req.method === 'POST') {
+    const authHeader = String(req.headers.authorization || '');
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const user = verifySessionToken(token);
+    if (!user) {
+      res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: false, error: 'Unauthorized' }));
+      return;
+    }
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk;
+      if (body.length > 8 * 1024) req.destroy();
+    });
+    req.on('end', () => {
+      try {
+        const parsed = JSON.parse(body || '{}');
+        const resName = userStore.setDisplayName(user.sub, parsed.name);
+        if (!resName.ok) {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify(resName));
+          return;
+        }
+        // Update any lobby or active match slots for this user
+        for (const room of rooms.values()) {
+          let changed = false;
+          for (const sl of room.slots) {
+            if (sl.userId === user.sub) {
+              sl.displayName = resName.name;
+              changed = true;
+            }
+          }
+          if (changed && room.status === 'LOBBY') {
+            room.broadcast({ type: 'LOBBY_UPDATED', lobby: room.getLobbyState() });
+          }
+          if (room.engine) {
+            for (const f of room.engine.factions.values()) {
+              if (f.userId === user.sub) f.displayName = resName.name;
+            }
+          }
+        }
+        const social = userStore.getSocialState(user.sub, isUserOnline);
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: true, name: resName.name, social }));
+      } catch {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: 'Invalid JSON' }));
+      }
+    });
     return;
   }
 
@@ -1055,11 +1325,14 @@ const server = http.createServer((req, res) => {
           return;
         }
 
+        const profile = userStore.ensureUser(user.sub, user.name);
+        user.name = profile?.name || user.name;
         const sessionToken = signSessionToken(user);
         const activeMatch = getActiveMatchForUser(user.sub);
         if (activeMatch && activeMatch.eliminated) {
           userActiveMatches.delete(user.sub);
         }
+        const social = userStore.getSocialState(user.sub, isUserOnline);
 
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(
@@ -1067,6 +1340,7 @@ const server = http.createServer((req, res) => {
             ok: true,
             user,
             sessionToken,
+            social,
             activeMatch,
           })
         );
@@ -1227,7 +1501,7 @@ wss.on('connection', (ws) => {
   });
 });
 
-await statsStore.load();
+await Promise.all([statsStore.load(), userStore.load()]);
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`Dot RTS authoritative server listening on http://localhost:${PORT}`);
@@ -1235,6 +1509,7 @@ server.listen(PORT, '0.0.0.0', () => {
 
 function gracefulShutdown() {
   statsStore.flush().catch(() => {});
+  userStore.flush().catch(() => {});
   for (const room of rooms.values()) {
     room.destroy();
   }
