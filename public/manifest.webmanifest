@@ -1,6 +1,6 @@
 {
-  "name": "圓點戰略 Dot RTS",
-  "short_name": "圓點戰略",
+  "name": "點戰 Dot Fight（圓點戰略）",
+  "short_name": "點戰",
   "description": "極簡幾何即時戰略對戰遊戲",
   "start_url": "/",
   "scope": "/",
