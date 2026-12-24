@@ -142,7 +142,6 @@ export function buildResultsStatsHtml(summary, myFactionId) {
                 <span>${esc(cardName(id))}</span>
                 <span class="stats-card-chip-cat">${esc(c?.category || '')}</span>
               </div>
-              <div class="stats-card-chip-desc">${esc(c ? c.desc : '')}</div>
             </div>`;
           })
           .join('')}</div>
