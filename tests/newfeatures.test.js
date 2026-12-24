@@ -140,13 +140,13 @@ test('ARCHER_CONVERSION converts 1 normal soldier per second without changing so
   assert.equal(Array.from(e.soldiers.values()).filter((s) => s.factionId === 'B' && s.isArcher).length, 0);
 });
 
-test('Archer: range 22.5, 1.2s interval, locked arrow, 3 hits kill (shared counter), melee collision preserved', () => {
+test('Archer: range 45, 1.2s interval, locked arrow, 3 hits kill (shared counter), melee collision preserved', () => {
   const e = match({ cardsA: ['ARCHER_CONVERSION'] });
   const archer = e.addSoldier({ factionId: 'A', x: 600, y: 200 });
   archer.isArcher = true;
   archer.archerCooldown = 0;
   const range = GAME_CONFIG.SOLDIER_RADIUS * GAME_CONFIG.ARCHER_RANGE_MULT;
-  assert.equal(range, 22.5);
+  assert.equal(range, 45);
   // Target just outside range -> no arrow
   const far = e.addSoldier({ factionId: 'B', x: 600 + range + 6, y: 200 });
   e.step(DT);
