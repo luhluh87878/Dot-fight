@@ -1883,6 +1883,10 @@ export class GameEngine {
     faction.eliminated = true;
     faction.eliminatedAt = this.time;
     if (faction.stats) faction.stats.eliminatedBy = byFactionId;
+    if (byFactionId && byFactionId !== factionId) {
+      const killer = this.factions.get(byFactionId);
+      if (killer && killer.stats) killer.stats.kills++;
+    }
     this.matchStats.eliminationOrder.push(factionId);
     this.notices.push({
       id: this.nextNoticeId++,
