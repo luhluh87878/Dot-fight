@@ -1726,3 +1726,9 @@ input[type='range'] {
 
 .stats-empty { color: #6b6f78; padding: 16px 0; text-align: center; }
 .stats-warn { color: #92400e; background: rgba(217, 119, 6, 0.1); border-radius: 9px; padding: 8px 11px; margin-bottom: 10px; }
+
+#saved-reconnect-banner,
+.reconnect-box,
+#btn-copy-reconnect {
+  display: none !important;
+}
