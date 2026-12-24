@@ -2879,9 +2879,54 @@ document.getElementById('btn-sb-clear-mode')?.addEventListener('click', () => {
   updateHud();
 });
 
+function initPwaInstall() {
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  }
+  const btn = document.getElementById('btn-install-app');
+  if (!btn) return;
+  const isStandalone =
+    window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+  if (isStandalone) {
+    btn.classList.add('hidden');
+    return;
+  }
+
+  let deferredPrompt = null;
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferredPrompt = e;
+  });
+  window.addEventListener('appinstalled', () => {
+    deferredPrompt = null;
+    btn.classList.add('hidden');
+    showToast('已成功將圓點戰略加入桌面');
+  });
+
+  btn.addEventListener('click', async () => {
+    if (deferredPrompt) {
+      deferredPrompt.prompt();
+      const choice = await deferredPrompt.userChoice.catch(() => null);
+      if (choice && choice.outcome === 'accepted') {
+        deferredPrompt = null;
+      }
+      return;
+    }
+    const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent);
+    showModal({
+      title: '將圓點戰略加入桌面（App）',
+      description: isIos
+        ? '請點擊瀏覽器底部的「分享」圖示（方框向上箭頭），接著選擇「加入主畫面」，即可像原生 App 一樣全螢幕開啟遊戲。'
+        : '請點擊瀏覽器右上角選單（⋮ 或 ⋯），選擇「安裝應用程式」或「加到主畫面」，即可直接從桌面開啟。',
+      buttons: [{ label: '知道了', primary: true, onClick: () => hideModal() }],
+    });
+  });
+}
+
 // Initialize
 refreshSavedBanner();
 initRulesUi();
 initGlobalStatsUi();
+initPwaInstall();
 initGoogleAuth();
 requestAnimationFrame(renderLoop);

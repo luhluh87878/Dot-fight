@@ -1,0 +1,24 @@
+{
+  "name": "圓點戰略 Dot RTS",
+  "short_name": "圓點戰略",
+  "description": "極簡幾何即時戰略對戰遊戲",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#EAE7DF",
+  "theme_color": "#1B1D21",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
