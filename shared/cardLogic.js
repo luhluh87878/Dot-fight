@@ -433,7 +433,15 @@ function triggerEnemyConversion(engine, factionId) {
   });
 }
 
-function findNearestEnemySoldierWithin(engine, factionId, cx, cy, range, spatialGrid = null) {
+function findNearestEnemySoldierWithin(
+  engine,
+  factionId,
+  cx,
+  cy,
+  range,
+  spatialGrid = null,
+  filterFn = null
+) {
   let best = null;
   let bestDist = range;
   let tied = [];
@@ -454,6 +462,7 @@ function findNearestEnemySoldierWithin(engine, factionId, cx, cy, range, spatial
         for (let i = 0; i < bucket.length; i++) {
           const s = bucket[i];
           if (s.factionId === factionId || !engine.soldiers.has(s.id)) continue;
+          if (filterFn && !filterFn(s)) continue;
           const dx = s.x - cx;
           const dy = s.y - cy;
           const dSq = dx * dx + dy * dy;
@@ -472,6 +481,7 @@ function findNearestEnemySoldierWithin(engine, factionId, cx, cy, range, spatial
   } else {
     for (const s of engine.soldiers.values()) {
       if (s.factionId === factionId) continue;
+      if (filterFn && !filterFn(s)) continue;
       const dx = s.x - cx;
       const dy = s.y - cy;
       const dSq = dx * dx + dy * dy;
@@ -644,14 +654,41 @@ export function stepTowersAndBullets(engine, dt, spatialGrid = null) {
         currentlyInside.clear();
         const flameReach = flameRadius + GAME_CONFIG.SOLDIER_RADIUS;
         const flameReachSq = flameReach * flameReach;
-        for (const s of engine.soldiers.values()) {
-          if (s.factionId === t.ownerId) continue;
-          const dx = s.x - ntx;
-          const dy = s.y - nty;
-          if (dx * dx + dy * dy <= flameReachSq) {
-            const ang = Math.atan2(dy, dx);
-            if (Math.abs(angleDiff(ang, t.fireDir)) <= halfCone) {
-              currentlyInside.add(s.id);
+        if (spatialGrid) {
+          const { cells, cols, rows, cellSize } = spatialGrid;
+          const minX = Math.max(0, ((ntx - flameReach) / cellSize) | 0);
+          const maxX = Math.min(cols - 1, ((ntx + flameReach) / cellSize) | 0);
+          const minY = Math.max(0, ((nty - flameReach) / cellSize) | 0);
+          const maxY = Math.min(rows - 1, ((nty + flameReach) / cellSize) | 0);
+          for (let gy = minY; gy <= maxY; gy++) {
+            const rowOff = gy * cols;
+            for (let gx = minX; gx <= maxX; gx++) {
+              const bucket = cells[rowOff + gx];
+              if (!bucket) continue;
+              for (let i = 0; i < bucket.length; i++) {
+                const s = bucket[i];
+                if (s.factionId === t.ownerId || !engine.soldiers.has(s.id)) continue;
+                const dx = s.x - ntx;
+                const dy = s.y - nty;
+                if (dx * dx + dy * dy <= flameReachSq) {
+                  const ang = Math.atan2(dy, dx);
+                  if (Math.abs(angleDiff(ang, t.fireDir)) <= halfCone) {
+                    currentlyInside.add(s.id);
+                  }
+                }
+              }
+            }
+          }
+        } else {
+          for (const s of engine.soldiers.values()) {
+            if (s.factionId === t.ownerId) continue;
+            const dx = s.x - ntx;
+            const dy = s.y - nty;
+            if (dx * dx + dy * dy <= flameReachSq) {
+              const ang = Math.atan2(dy, dx);
+              if (Math.abs(angleDiff(ang, t.fireDir)) <= halfCone) {
+                currentlyInside.add(s.id);
+              }
             }
           }
         }
@@ -824,19 +861,37 @@ export function stepArchersAndArrows(engine, dt, spatialGrid = null) {
     engine.rng.shuffle(archers);
   }
 
+  // Track in-flight arrows per (factionId, targetId) so teammates never waste > 3 simultaneous arrows on one target
+  const inFlightByFaction = new Map();
+  for (const arrow of engine.arrows.values()) {
+    let fMap = inFlightByFaction.get(arrow.factionId);
+    if (!fMap) {
+      fMap = new Map();
+      inFlightByFaction.set(arrow.factionId, fMap);
+    }
+    fMap.set(arrow.targetId, (fMap.get(arrow.targetId) || 0) + 1);
+  }
+
+  const hitsToKill = GAME_CONFIG.ARCHER_HITS_TO_KILL;
   for (let i = 0; i < archers.length; i++) {
     const archer = archers[i];
     if (!engine.soldiers.has(archer.id)) continue;
     archer.archerCooldown = Math.max(0, (archer.archerCooldown || 0) - dt);
     if (archer.archerCooldown > 0) continue;
 
+    const teamMap = inFlightByFaction.get(archer.factionId);
     const target = findNearestEnemySoldierWithin(
       engine,
       archer.factionId,
       archer.x,
       archer.y,
       archerRange,
-      spatialGrid
+      spatialGrid,
+      (s) => {
+        const curInFlight = teamMap ? teamMap.get(s.id) || 0 : 0;
+        const needed = hitsToKill - (s.arrowHits || 0);
+        return curInFlight < Math.min(3, needed);
+      }
     );
     if (target) {
       archer.archerCooldown = GAME_CONFIG.ARCHER_ATTACK_INTERVAL;
@@ -846,6 +901,12 @@ export function stepArchersAndArrows(engine, dt, spatialGrid = null) {
         y: archer.y,
         targetId: target.id,
       });
+      let fMap = teamMap;
+      if (!fMap) {
+        fMap = new Map();
+        inFlightByFaction.set(archer.factionId, fMap);
+      }
+      fMap.set(target.id, (fMap.get(target.id) || 0) + 1);
     }
   }
 

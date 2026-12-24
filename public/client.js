@@ -767,6 +767,7 @@ function handleServerMessage(msg) {
       hideModal();
       menuOverlay.classList.add('hidden');
       hudLayer.classList.remove('hidden');
+      syncCanvasViewport();
       sandboxBar.classList.toggle('hidden', state.mode !== 'SANDBOX');
       const isMultiplayer = state.mode === 'MULTIPLAYER';
       document.getElementById('btn-copy-reconnect')?.classList.toggle('hidden', !isMultiplayer);
@@ -1381,7 +1382,7 @@ function syncCanvasViewport() {
   const rect = canvas.getBoundingClientRect();
   const w = rect.width > 0 ? rect.width : window.innerWidth || 1;
   const h = rect.height > 0 ? rect.height : window.innerHeight || 1;
-  const dpr = Math.min(3, window.devicePixelRatio || 1);
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
   const targetW = Math.max(1, Math.round(w * dpr));
   const targetH = Math.max(1, Math.round(h * dpr));
   if (canvas.width !== targetW || canvas.height !== targetH) {
@@ -1401,6 +1402,7 @@ function resizeCanvas() {
   const vp = syncCanvasViewport();
   ctx.setTransform(vp.scaleX, 0, 0, vp.scaleY, 0, 0);
 }
+syncCanvasViewport();
 window.addEventListener('resize', resizeCanvas);
 window.addEventListener('orientationchange', () => {
   setTimeout(resizeCanvas, 60);
@@ -1946,8 +1948,13 @@ function renderLoop(now) {
   const dt = Math.min(0.08, (now - lastFrameTime) / 1000);
   lastFrameTime = now;
 
+  if (!state.snapshot || !menuOverlay.classList.contains('hidden')) {
+    requestAnimationFrame(renderLoop);
+    return;
+  }
+
   // Smooth keyboard camera pan
-  if (state.snapshot && state.keysPressed.size > 0) {
+  if (state.keysPressed.size > 0) {
     const panSpeed = 520 / state.camera.zoom;
     if (state.keysPressed.has('KeyW') || state.keysPressed.has('ArrowUp')) {
       state.camera.y -= panSpeed * dt;
@@ -1962,23 +1969,40 @@ function renderLoop(now) {
       state.camera.x += panSpeed * dt;
     }
     clampCamera();
+    minimapDirty = true;
   }
 
-  // Smoothly interpolate soldier dot coordinates between authoritative snapshots
+  // Smoothly interpolate visible soldier dot coordinates; snap off-screen soldiers directly
   const lerpFactor = Math.min(1, dt * 22);
+  const zoom = state.camera.zoom;
+  const margin = 60;
+  const lMinX = state.camera.x - viewport.width / 2 / zoom - margin;
+  const lMaxX = state.camera.x + viewport.width / 2 / zoom + margin;
+  const lMinY = state.camera.y - viewport.height / 2 / zoom - margin;
+  const lMaxY = state.camera.y + viewport.height / 2 / zoom + margin;
+
   for (const rs of state.renderSoldiers.values()) {
-    rs.x += (rs.tx - rs.x) * lerpFactor;
-    rs.y += (rs.ty - rs.y) * lerpFactor;
+    if (rs.tx >= lMinX && rs.tx <= lMaxX && rs.ty >= lMinY && rs.ty <= lMaxY) {
+      rs.x += (rs.tx - rs.x) * lerpFactor;
+      rs.y += (rs.ty - rs.y) * lerpFactor;
+    } else {
+      rs.x = rs.tx;
+      rs.y = rs.ty;
+    }
   }
 
   drawBattlefield(dt);
-  drawMinimap();
+  if (minimapDirty || now - lastMinimapDrawAt >= 66) {
+    drawMinimap();
+    minimapDirty = false;
+    lastMinimapDrawAt = now;
+  }
 
   requestAnimationFrame(renderLoop);
 }
 
 function drawBattlefield(dt) {
-  const vp = syncCanvasViewport();
+  const vp = viewport;
   const viewW = vp.width;
   const viewH = vp.height;
 
@@ -2466,11 +2490,25 @@ function drawMinimap() {
   minimapCtx.lineWidth = 1;
   minimapCtx.strokeRect(ox, oy, snap.mapWidth * scale, snap.mapHeight * scale);
 
-  // Draw soldiers as tiny crisp pixels
+  // Draw soldiers as tiny crisp pixels (batched by faction color)
+  const mmBatches = drawMinimap._batches || (drawMinimap._batches = new Map());
+  for (const arr of mmBatches.values()) arr.length = 0;
   for (const rs of state.renderSoldiers.values()) {
-    const f = state.factionMap.get(rs.factionId);
+    let arr = mmBatches.get(rs.factionId);
+    if (!arr) {
+      arr = [];
+      mmBatches.set(rs.factionId, arr);
+    }
+    arr.push(rs);
+  }
+  for (const [fId, arr] of mmBatches.entries()) {
+    if (arr.length === 0) continue;
+    const f = state.factionMap.get(fId);
     minimapCtx.fillStyle = f ? f.color : '#666';
-    minimapCtx.fillRect(ox + rs.x * scale - 0.8, oy + rs.y * scale - 0.8, 1.7, 1.7);
+    for (let i = 0; i < arr.length; i++) {
+      const rs = arr[i];
+      minimapCtx.fillRect(ox + rs.x * scale - 0.8, oy + rs.y * scale - 0.8, 1.7, 1.7);
+    }
   }
 
   // Draw bases as proportional dots

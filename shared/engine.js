@@ -1424,7 +1424,7 @@ export class GameEngine {
     }
 
     // 2b. Enemy soldier-soldier collisions (Spatial Grid O(N))
-    const soldierList = Array.from(this.soldiers.values());
+    const soldierList = preMoveList;
     const nSoldiers = soldierList.length;
     if (nSoldiers > 16) {
       const colGrid = this.buildSoldierGrid(soldierList, 32);

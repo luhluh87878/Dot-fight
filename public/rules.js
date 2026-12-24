@@ -120,7 +120,7 @@ function exhaustive() {
   <h3>F. 弓兵規格</h3>
   <ul class="rules-list">
     <li>轉化：每 ${C.ARCHER_CONVERT_INTERVAL} 秒，從持卡陣營「尚未成為弓兵」的士兵中隨機挑 1 名轉化；所有士兵（駐守、待命、移動中）皆可被轉化。轉化不增加士兵數，也不改變位置、駐守位置與當前指令。</li>
-    <li>射程：以弓兵為圓心，半徑 ${C.ARCHER_RANGE_MULT} × 士兵半徑 = ${C.ARCHER_RANGE_MULT * C.SOLDIER_RADIUS}。每 ${C.ARCHER_ATTACK_INTERVAL} 秒攻擊一次，鎖定射程內最近的敵方士兵。</li>
+    <li>射程：以弓兵為圓心，半徑 ${C.ARCHER_RANGE_MULT} × 士兵半徑 = ${C.ARCHER_RANGE_MULT * C.SOLDIER_RADIUS}。每 ${C.ARCHER_ATTACK_INTERVAL} 秒攻擊一次，鎖定射程內最近的敵方士兵；同隊弓兵對同一敵人同時最多發射 3 支箭（且不超過擊殺所需剩餘箭數），多出的弓兵會改瞄射程內下一個敵人。</li>
     <li>箭矢速度 ${C.ARCHER_ARROW_SPEED}，只追擊發射當下鎖定的目標；目標已消失則箭矢消失。</li>
     <li>每名士兵累計命中數不分陣營共用；被射中 ${C.ARCHER_HITS_TO_KILL} 次死亡。遠程攻擊不取代碰撞：弓兵碰到敵方士兵仍同歸於盡。</li>
     <li>凍結（斷線）陣營的弓兵不轉化、不射擊。</li>

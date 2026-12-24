@@ -458,3 +458,38 @@ test('Sandbox clear: removes all soldiers (all factions) inside the drawn rectan
   assert.equal(e.factions.get('B').soldierCount, 0);
   assert.ok(e.soldiers.has(outside.id));
 });
+
+test('Archer team arrow cap: max 3 simultaneous arrows from same team per target, overflow retargets next enemy', () => {
+  const e = match({ cardsA: ['ARCHER_CONVERSION'] });
+  const target1 = e.addSoldier({ factionId: 'B', x: 700, y: 100 });
+  const target2 = e.addSoldier({ factionId: 'B', x: 720, y: 100 });
+  target1.state = 'FROZEN';
+  target2.state = 'FROZEN';
+
+  // 5 friendly archers within range 45 of both target1 and target2
+  for (let i = 0; i < 5; i++) {
+    const a = e.addSoldier({ factionId: 'A', x: 685, y: 95 + i * 2 });
+    a.isArcher = true;
+    a.archerCooldown = 0;
+  }
+
+  e.step(DT);
+  const arrows = Array.from(e.arrows.values());
+  const onT1 = arrows.filter((ar) => ar.targetId === target1.id).length;
+  const onT2 = arrows.filter((ar) => ar.targetId === target2.id).length;
+  assert.equal(onT1, 3, 'max 3 simultaneous arrows on target1');
+  assert.equal(onT2, 2, 'remaining 2 archers retarget target2 instead of wasting arrows');
+
+  // If target1 already has 1 arrowHit and 2 more in flight -> 0 more arrows allowed on target1
+  const e2 = match({ cardsA: ['ARCHER_CONVERSION'] });
+  const v = e2.addSoldier({ factionId: 'B', x: 700, y: 100 });
+  v.state = 'FROZEN';
+  v.arrowHits = 1;
+  for (let i = 0; i < 4; i++) {
+    const a = e2.addSoldier({ factionId: 'A', x: 685, y: 96 + i * 2 });
+    a.isArcher = true;
+    a.archerCooldown = 0;
+  }
+  e2.step(DT);
+  assert.equal(e2.arrows.size, 2, 'only 2 arrows fired when target already has 1 hit');
+});
