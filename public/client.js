@@ -2910,16 +2910,6 @@ document.getElementById('btn-join-multi').addEventListener('click', () => {
   sendWs({ type: 'JOIN_ROOM', roomId: code });
 });
 
-document.getElementById('btn-manual-reconnect').addEventListener('click', () => {
-  const raw = document.getElementById('manual-reconnect-input').value.trim();
-  const parts = raw.split(':');
-  if (parts.length < 3) {
-    showToast('重連碼格式為 ROOM:FACTION:TOKEN');
-    return;
-  }
-  attemptReconnect(parts[0], parts[1], parts.slice(2).join(':'));
-});
-
 // Saved Session Banner Buttons
 document.getElementById('btn-quick-reconnect').addEventListener('click', () => {
   const saved = loadSavedSession();
