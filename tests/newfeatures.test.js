@@ -436,4 +436,8 @@ test('Sandbox drop: diagonal box fills square formation, supports normal/archer 
   assert.equal(r2.count, 4);
   assert.equal(e.factions.get('A').soldierCount, 8);
   assert.equal(Array.from(e.soldiers.values()).filter((s) => s.isArcher).length, 4);
+
+  // Large box > 400 soldiers has no 400 cap
+  const big = computeRectFormation(0, 0, spacing * 24, spacing * 24, 1400, 900);
+  assert.equal(big.length, 25 * 25); // 625
 });

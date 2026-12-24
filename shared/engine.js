@@ -35,7 +35,7 @@ import { SeededRNG } from './prng.js';
  * - Strict chronological event ordering + seeded PRNG shuffling of simultaneous events
  * - Live state re-validation prior to executing every single queued event
  */
-export function computeRectFormation(x1, y1, x2, y2, mapWidth, mapHeight, maxCount = 400) {
+export function computeRectFormation(x1, y1, x2, y2, mapWidth, mapHeight) {
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   const cx1 = clamp(Number(x1) || 0, 0, mapWidth);
   const cy1 = clamp(Number(y1) || 0, 0, mapHeight);
@@ -48,35 +48,25 @@ export function computeRectFormation(x1, y1, x2, y2, mapWidth, mapHeight, maxCou
   const maxY = Math.max(cy1, cy2);
   const w = maxX - minX;
   const h = maxY - minY;
-  const baseSpacing = GAME_CONFIG.SQUARE_FORMATION_SPACING;
+  const step = GAME_CONFIG.SQUARE_FORMATION_SPACING;
 
-  if (w < baseSpacing * 0.45 && h < baseSpacing * 0.45) {
+  if (w < step * 0.45 && h < step * 0.45) {
     return [{ x: (minX + maxX) / 2, y: (minY + maxY) / 2 }];
   }
 
-  let step = baseSpacing;
-  let cols = Math.max(1, Math.floor(w / step) + 1);
-  let rows = Math.max(1, Math.floor(h / step) + 1);
-
-  if (cols * rows > maxCount) {
-    const area = Math.max(1, w * h);
-    step = Math.max(baseSpacing, Math.sqrt(area / maxCount));
-    cols = Math.max(1, Math.floor(w / step) + 1);
-    rows = Math.max(1, Math.floor(h / step) + 1);
-  }
+  const cols = Math.max(1, Math.floor(w / step) + 1);
+  const rows = Math.max(1, Math.floor(h / step) + 1);
 
   const startX = minX + (w - (cols - 1) * step) / 2;
   const startY = minY + (h - (rows - 1) * step) / 2;
   const pts = [];
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
-      if (pts.length >= maxCount) break;
       pts.push({
         x: clamp(startX + c * step, 0, mapWidth),
         y: clamp(startY + r * step, 0, mapHeight),
       });
     }
-    if (pts.length >= maxCount) break;
   }
   return pts;
 }
