@@ -511,7 +511,6 @@ function applyTowerMarkAndCheckKill(engine, soldier, markField, attackerFactionI
   if (soldier[markField][attackerFactionId] >= 2) {
     const victimFaction = soldier.factionId;
     engine.destroySoldier(soldier);
-    engine.recordKill(attackerFactionId, victimFaction);
     engine.updateFactionProduction(victimFaction);
     return true;
   }
@@ -795,7 +794,6 @@ export function stepTowersAndBullets(engine, dt, spatialGrid = null) {
     if (hitSoldier) {
       const victimFaction = hitSoldier.factionId;
       engine.destroySoldier(hitSoldier);
-      engine.recordKill(b.factionId, victimFaction);
       engine.updateFactionProduction(victimFaction);
       engine.bullets.delete(bId);
     }
@@ -931,7 +929,6 @@ export function stepArchersAndArrows(engine, dt, spatialGrid = null) {
       if (target.arrowHits >= GAME_CONFIG.ARCHER_HITS_TO_KILL) {
         const victimFaction = target.factionId;
         engine.destroySoldier(target);
-        engine.recordKill(arrow.factionId, victimFaction);
         engine.updateFactionProduction(victimFaction);
         engine.logEvent('ARCHER_ARROW_KILL', {
           attackerFactionId: arrow.factionId,

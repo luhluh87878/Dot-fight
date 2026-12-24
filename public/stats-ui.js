@@ -123,7 +123,7 @@ export function buildResultsStatsHtml(summary, myFactionId) {
       <div class="rules-table-wrap"><table class="rules-table">
         <thead><tr><th>排名</th><th>陣營</th><th>擊殺數</th><th>最終名次</th></tr></thead>
         <tbody>${rows}</tbody></table></div>
-      <p class="rules-note">擊殺計算：士兵互撞同歸於盡時雙方各記 1 擊殺；砲塔、震波塔、火焰塔與弓箭的擊殺歸放置者。擊殺排名前 ${showN} 名（玩家總數 ${factions.length} × 20% 無條件捨去，至少顯示 1 名）的卡牌如下。</p>
+      <p class="rules-note">擊殺計算：以實際淘汰（奪下其最後一座據點）的對手陣營數計算。擊殺排名前 ${showN} 名（玩家總數 ${factions.length} × 20% 無條件捨去，至少顯示 1 名）的卡牌如下。</p>
       ${topCards}
     </div>`;
 }

@@ -335,14 +335,16 @@ test('Collision counts 1 kill for each side; elimination notice carries killer a
   const b = e.addSoldier({ factionId: 'B', x: 705, y: 100 });
   e.step(DT);
   assert.ok(!e.soldiers.has(a.id) && !e.soldiers.has(b.id));
-  assert.equal(e.factions.get('A').stats.kills, 1);
-  assert.equal(e.factions.get('B').stats.kills, 1);
+  assert.equal(e.factions.get('A').stats.kills, 0);
+  assert.equal(e.factions.get('B').stats.kills, 0);
 
-  // B captures A's 0-HP base -> A eliminated by B
+  // B captures A's 0-HP base -> A eliminated by B -> B gets 1 opponent kill
   const bs = e.addSoldier({ factionId: 'B', x: 215, y: 450 });
   e.issueCommand('B', [bs.id], { type: 'BASE', baseId: 'BaseA' });
   run(e, 1);
   assert.ok(e.factions.get('A').eliminated);
+  assert.equal(e.factions.get('B').stats.kills, 1);
+  assert.equal(e.factions.get('A').stats.kills, 0);
   const n = e.getSnapshot().notices;
   assert.equal(n.length, 1);
   assert.equal(n[0].type, 'ELIMINATION');

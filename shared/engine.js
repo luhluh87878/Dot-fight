@@ -1609,8 +1609,6 @@ export class GameEngine {
 
     this.destroySoldier(s1);
     this.destroySoldier(s2);
-    this.recordKill(s1.factionId, s2.factionId);
-    this.recordKill(s2.factionId, s1.factionId);
     this.updateFactionProduction(s1.factionId);
     this.updateFactionProduction(s2.factionId);
 
