@@ -906,6 +906,17 @@ function handleClientMessage(conn, msg) {
       break;
     }
 
+    case 'SANDBOX_CLEAR_SOLDIERS': {
+      const room = rooms.get(conn.roomId);
+      if (!room || room.mode !== 'SANDBOX' || !room.engine) return;
+      room.engine.clearSandboxRect(msg.x1, msg.y1, msg.x2, msg.y2);
+      room.broadcast({
+        type: 'SNAPSHOT',
+        snapshot: room.engine.getSnapshot(),
+      });
+      break;
+    }
+
     case 'LEAVE_ROOM': {
       const room = rooms.get(conn.roomId);
       if (conn.userId) clearUserActiveMatchIfMatches(conn.userId, conn.roomId);

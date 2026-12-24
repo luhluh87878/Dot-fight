@@ -441,3 +441,20 @@ test('Sandbox drop: diagonal box fills square formation, supports normal/archer 
   const big = computeRectFormation(0, 0, spacing * 24, spacing * 24, 1400, 900);
   assert.equal(big.length, 25 * 25); // 625
 });
+
+test('Sandbox clear: removes all soldiers (all factions) inside the drawn rectangle and leaves outside soldiers intact', () => {
+  const e = match({});
+  const spacing = GAME_CONFIG.SQUARE_FORMATION_SPACING;
+  e.spawnSandboxFormation('A', 200, 200, 200 + spacing, 200 + spacing, false); // 4 soldiers inside
+  e.spawnSandboxFormation('B', 205, 205, 205, 205, true); // 1 enemy archer inside
+  const outside = e.addSoldier({ factionId: 'A', x: 900, y: 150 });
+  assert.equal(e.factions.get('A').soldierCount, 5);
+  assert.equal(e.factions.get('B').soldierCount, 1);
+
+  const res = e.clearSandboxRect(195, 195, 225, 225);
+  assert.equal(res.ok, true);
+  assert.equal(res.count, 5);
+  assert.equal(e.factions.get('A').soldierCount, 1);
+  assert.equal(e.factions.get('B').soldierCount, 0);
+  assert.ok(e.soldiers.has(outside.id));
+});

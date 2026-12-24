@@ -586,6 +586,53 @@ export class GameEngine {
     return { ok: true, count };
   }
 
+  /**
+   * Sandbox clear: removes all soldiers (any faction) inside the rectangle defined by (x1, y1)-(x2, y2).
+   */
+  clearSandboxRect(x1, y1, x2, y2) {
+    if (this.gameOver || this.phase !== 'PLAYING') return { ok: false, count: 0 };
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+    const cx1 = clamp(Number(x1) || 0, 0, this.mapWidth);
+    const cy1 = clamp(Number(y1) || 0, 0, this.mapHeight);
+    const cx2 = clamp(Number(x2) || 0, 0, this.mapWidth);
+    const cy2 = clamp(Number(y2) || 0, 0, this.mapHeight);
+
+    let minX = Math.min(cx1, cx2);
+    let maxX = Math.max(cx1, cx2);
+    let minY = Math.min(cy1, cy2);
+    let maxY = Math.max(cy1, cy2);
+
+    if (maxX - minX < 6 && maxY - minY < 6) {
+      const pad = GAME_CONFIG.SOLDIER_RADIUS * 2;
+      minX -= pad;
+      maxX += pad;
+      minY -= pad;
+      maxY += pad;
+    }
+
+    const toRemove = [];
+    for (const s of this.soldiers.values()) {
+      const r = s.radius || GAME_CONFIG.SOLDIER_RADIUS;
+      if (s.x >= minX - r && s.x <= maxX + r && s.y >= minY - r && s.y <= maxY + r) {
+        toRemove.push(s);
+      }
+    }
+
+    if (toRemove.length === 0) return { ok: true, count: 0 };
+
+    const affectedFactions = new Set();
+    for (const s of toRemove) {
+      affectedFactions.add(s.factionId);
+      this.destroySoldier(s);
+    }
+    this.recalculateFactionCounts();
+    for (const fId of affectedFactions) {
+      this.updateFactionProduction(fId);
+    }
+    this.logEvent('SANDBOX_CLEAR_SOLDIERS', { count: toRemove.length });
+    return { ok: true, count: toRemove.length };
+  }
+
   getRingSlotWorldPos(base, ringIdx, slotIdx) {
     const ringCounts = GAME_CONFIG.LEVELS[base.level].rings;
     const count = ringCounts[ringIdx] || 1;

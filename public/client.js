@@ -490,6 +490,11 @@ const localHost = {
         handleServerMessage({ type: 'SNAPSHOT', snapshot: this.engine.getSnapshot() });
         break;
       }
+      case 'SANDBOX_CLEAR_SOLDIERS': {
+        this.engine.clearSandboxRect(msg.x1, msg.y1, msg.x2, msg.y2);
+        handleServerMessage({ type: 'SNAPSHOT', snapshot: this.engine.getSnapshot() });
+        break;
+      }
       case 'LEAVE_ROOM': {
         this.stop();
         break;
@@ -747,6 +752,9 @@ function handleServerMessage(msg) {
       state.myFactionId = msg.factionId;
       state.reconnectToken = msg.reconnectToken || state.reconnectToken;
       state.sandboxTokens = msg.sandboxTokens || {};
+      state.sandboxDropActive = false;
+      state.sandboxClearActive = false;
+      canvas.classList.remove('drop-mode');
       state.selectedIds.clear();
       state.renderSoldiers.clear();
       state.camera.initialized = false;
@@ -1331,6 +1339,7 @@ function renderSandboxControls(factions) {
   const freezeBtn = document.getElementById('btn-sb-freeze');
   const dropModeBtn = document.getElementById('btn-sb-drop-mode');
   const dropUnitBtn = document.getElementById('btn-sb-drop-unit');
+  const clearModeBtn = document.getElementById('btn-sb-clear-mode');
   if (activeF) {
     aiBtn.textContent = `AI：${activeF.isAI ? '開' : '關'}`;
     freezeBtn.textContent = activeF.online ? '設為離線凍結' : '本人重連解凍';
@@ -1345,7 +1354,14 @@ function renderSandboxControls(factions) {
       dropUnitBtn.textContent = `兵種：${state.sandboxDropArcher ? '弓兵' : '正常'}`;
       dropUnitBtn.disabled = activeF.eliminated;
     }
-    canvas.classList.toggle('drop-mode', state.mode === 'SANDBOX' && state.sandboxDropActive && !activeF.eliminated);
+    if (clearModeBtn) {
+      clearModeBtn.textContent = `收兵：${state.sandboxClearActive ? '開' : '關'}`;
+      clearModeBtn.classList.toggle('active', state.sandboxClearActive);
+    }
+    canvas.classList.toggle(
+      'drop-mode',
+      state.mode === 'SANDBOX' && (state.sandboxClearActive || (state.sandboxDropActive && !activeF.eliminated))
+    );
   }
 }
 
@@ -1595,12 +1611,24 @@ canvas.addEventListener('pointerdown', (e) => {
     activeFaction &&
     !activeFaction.eliminated &&
     state.snapshot?.phase === 'PLAYING';
+  const shouldClear =
+    !shouldPan &&
+    !shouldDrop &&
+    state.mode === 'SANDBOX' &&
+    state.sandboxClearActive &&
+    state.snapshot?.phase === 'PLAYING';
 
   state.pointer.active = true;
   state.pointer.pointerId = e.pointerId;
   state.pointer.pointerType = e.pointerType || 'mouse';
   state.pointer.button = e.button;
-  state.pointer.mode = shouldPan ? 'PAN' : shouldDrop ? 'SANDBOX_DROP' : 'SELECT';
+  state.pointer.mode = shouldPan
+    ? 'PAN'
+    : shouldClear
+      ? 'SANDBOX_CLEAR'
+      : shouldDrop
+        ? 'SANDBOX_DROP'
+        : 'SELECT';
   state.pointer.startScreenX = e.clientX;
   state.pointer.startScreenY = e.clientY;
   state.pointer.currScreenX = e.clientX;
@@ -1651,7 +1679,7 @@ canvas.addEventListener('pointermove', (e) => {
       ? isTouch
         ? 8
         : 5
-      : state.pointer.mode === 'SANDBOX_DROP'
+      : state.pointer.mode === 'SANDBOX_DROP' || state.pointer.mode === 'SANDBOX_CLEAR'
         ? isTouch
           ? 8
           : 4
@@ -1775,6 +1803,18 @@ function finishPointer(e) {
       x2,
       y2,
       isArcher: state.sandboxDropArcher,
+    });
+  } else if (state.pointer.mode === 'SANDBOX_CLEAR') {
+    const x1 = state.pointer.isDragging ? state.pointer.startWorldX : worldPt.x;
+    const y1 = state.pointer.isDragging ? state.pointer.startWorldY : worldPt.y;
+    const x2 = worldPt.x;
+    const y2 = worldPt.y;
+    sendWs({
+      type: 'SANDBOX_CLEAR_SOLDIERS',
+      x1,
+      y1,
+      x2,
+      y2,
     });
   } else if (state.pointer.mode === 'SELECT') {
     if (state.pointer.isDragging) {
@@ -2734,6 +2774,7 @@ document.getElementById('btn-sb-freeze').addEventListener('click', () => {
 document.getElementById('btn-sb-drop-mode')?.addEventListener('click', () => {
   state.sandboxDropActive = !state.sandboxDropActive;
   if (state.sandboxDropActive) {
+    state.sandboxClearActive = false;
     state.panToolActive = false;
     document.getElementById('btn-toggle-pan')?.classList.remove('active');
   }
@@ -2742,6 +2783,16 @@ document.getElementById('btn-sb-drop-mode')?.addEventListener('click', () => {
 
 document.getElementById('btn-sb-drop-unit')?.addEventListener('click', () => {
   state.sandboxDropArcher = !state.sandboxDropArcher;
+  updateHud();
+});
+
+document.getElementById('btn-sb-clear-mode')?.addEventListener('click', () => {
+  state.sandboxClearActive = !state.sandboxClearActive;
+  if (state.sandboxClearActive) {
+    state.sandboxDropActive = false;
+    state.panToolActive = false;
+    document.getElementById('btn-toggle-pan')?.classList.remove('active');
+  }
   updateHud();
 });
 
