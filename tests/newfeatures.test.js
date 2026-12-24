@@ -412,3 +412,28 @@ test('Global stats aggregation: only human-vs-human finished matches, separated 
   assert.equal(d2.environment.avgBaseTransfers, 4);
   assert.equal(rankByKills(mkSummary(3).factions)[0].id, 'A');
 });
+
+import { computeRectFormation } from '../shared/engine.js';
+
+test('Sandbox drop: diagonal box fills square formation, supports normal/archer and overlapping placement', () => {
+  const single = computeRectFormation(300, 300, 301, 301, 1400, 900);
+  assert.equal(single.length, 1);
+
+  const spacing = GAME_CONFIG.SQUARE_FORMATION_SPACING;
+  const grid = computeRectFormation(100, 100, 100 + spacing * 2, 100 + spacing * 1, 1400, 900);
+  assert.equal(grid.length, 6); // 3 cols x 2 rows
+
+  const e = match({});
+  const r1 = e.spawnSandboxFormation('A', 200, 200, 200 + spacing, 200 + spacing, false);
+  assert.equal(r1.ok, true);
+  assert.equal(r1.count, 4);
+  assert.equal(e.factions.get('A').soldierCount, 4);
+  assert.equal(Array.from(e.soldiers.values()).filter((s) => s.isArcher).length, 0);
+
+  // Overlapping at the exact same coordinates with archers
+  const r2 = e.spawnSandboxFormation('A', 200, 200, 200 + spacing, 200 + spacing, true);
+  assert.equal(r2.ok, true);
+  assert.equal(r2.count, 4);
+  assert.equal(e.factions.get('A').soldierCount, 8);
+  assert.equal(Array.from(e.soldiers.values()).filter((s) => s.isArcher).length, 4);
+});

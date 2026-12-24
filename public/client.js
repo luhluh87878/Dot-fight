@@ -1,7 +1,7 @@
 import { AIController } from '/shared/ai.js';
 import { CARD_BY_ID, DRAFT_PICK_COUNT } from '/shared/cards.js';
 import { GAME_CONFIG, getFactionColor, indexToFactionCode } from '/shared/config.js';
-import { GameEngine } from '/shared/engine.js';
+import { GameEngine, computeRectFormation } from '/shared/engine.js';
 import { initRulesUi } from './rules.js';
 import { buildResultsStatsHtml, initGlobalStatsUi } from './stats-ui.js';
 
@@ -48,6 +48,8 @@ const state = {
   myFactionId: 'A',
   reconnectToken: null,
   sandboxTokens: {}, // factionId -> token (SANDBOX only)
+  sandboxDropActive: false,
+  sandboxDropArcher: false,
 
   snapshot: null,
   factionMap: new Map(), // factionId -> faction object
@@ -63,7 +65,7 @@ const state = {
 
   pointer: {
     active: false,
-    mode: null, // 'SELECT' | 'PAN'
+    mode: null, // 'SELECT' | 'PAN' | 'SANDBOX_DROP'
     pointerId: null,
     pointerType: 'mouse',
     button: 0,
@@ -474,6 +476,18 @@ const localHost = {
           f.isAI = !f.isAI;
           handleServerMessage({ type: 'SNAPSHOT', snapshot: this.engine.getSnapshot() });
         }
+        break;
+      }
+      case 'SANDBOX_DROP_SOLDIERS': {
+        this.engine.spawnSandboxFormation(
+          msg.factionId,
+          msg.x1,
+          msg.y1,
+          msg.x2,
+          msg.y2,
+          Boolean(msg.isArcher)
+        );
+        handleServerMessage({ type: 'SNAPSHOT', snapshot: this.engine.getSnapshot() });
         break;
       }
       case 'LEAVE_ROOM': {
@@ -1315,11 +1329,23 @@ function renderSandboxControls(factions) {
   const activeF = state.factionMap.get(state.myFactionId);
   const aiBtn = document.getElementById('btn-sb-toggle-ai');
   const freezeBtn = document.getElementById('btn-sb-freeze');
+  const dropModeBtn = document.getElementById('btn-sb-drop-mode');
+  const dropUnitBtn = document.getElementById('btn-sb-drop-unit');
   if (activeF) {
     aiBtn.textContent = `AI：${activeF.isAI ? '開' : '關'}`;
     freezeBtn.textContent = activeF.online ? '設為離線凍結' : '本人重連解凍';
     aiBtn.disabled = activeF.eliminated;
     freezeBtn.disabled = activeF.eliminated;
+    if (dropModeBtn) {
+      dropModeBtn.textContent = `降兵：${state.sandboxDropActive ? '開' : '關'}`;
+      dropModeBtn.classList.toggle('active', state.sandboxDropActive && !activeF.eliminated);
+      dropModeBtn.disabled = activeF.eliminated;
+    }
+    if (dropUnitBtn) {
+      dropUnitBtn.textContent = `兵種：${state.sandboxDropArcher ? '弓兵' : '正常'}`;
+      dropUnitBtn.disabled = activeF.eliminated;
+    }
+    canvas.classList.toggle('drop-mode', state.mode === 'SANDBOX' && state.sandboxDropActive && !activeF.eliminated);
   }
 }
 
@@ -1561,12 +1587,20 @@ canvas.addEventListener('pointerdown', (e) => {
   const worldPt = screenToWorld(e.clientX, e.clientY);
   const shouldPan =
     e.button === 1 || e.button === 2 || state.spacePressed || state.panToolActive;
+  const activeFaction = state.factionMap.get(state.myFactionId);
+  const shouldDrop =
+    !shouldPan &&
+    state.mode === 'SANDBOX' &&
+    state.sandboxDropActive &&
+    activeFaction &&
+    !activeFaction.eliminated &&
+    state.snapshot?.phase === 'PLAYING';
 
   state.pointer.active = true;
   state.pointer.pointerId = e.pointerId;
   state.pointer.pointerType = e.pointerType || 'mouse';
   state.pointer.button = e.button;
-  state.pointer.mode = shouldPan ? 'PAN' : 'SELECT';
+  state.pointer.mode = shouldPan ? 'PAN' : shouldDrop ? 'SANDBOX_DROP' : 'SELECT';
   state.pointer.startScreenX = e.clientX;
   state.pointer.startScreenY = e.clientY;
   state.pointer.currScreenX = e.clientX;
@@ -1617,13 +1651,17 @@ canvas.addEventListener('pointermove', (e) => {
       ? isTouch
         ? 8
         : 5
-      : state.selectedIds.size > 0
+      : state.pointer.mode === 'SANDBOX_DROP'
         ? isTouch
-          ? 22
-          : 14
-        : isTouch
-          ? 12
-          : 6;
+          ? 8
+          : 4
+        : state.selectedIds.size > 0
+          ? isTouch
+            ? 22
+            : 14
+          : isTouch
+            ? 12
+            : 6;
 
   if (!state.pointer.isDragging && Math.hypot(dxScreen, dyScreen) > dragThreshold) {
     state.pointer.isDragging = true;
@@ -1724,7 +1762,21 @@ function finishPointer(e) {
   state.pointer.currWorldX = worldPt.x;
   state.pointer.currWorldY = worldPt.y;
 
-  if (state.pointer.mode === 'SELECT') {
+  if (state.pointer.mode === 'SANDBOX_DROP') {
+    const x1 = state.pointer.isDragging ? state.pointer.startWorldX : worldPt.x;
+    const y1 = state.pointer.isDragging ? state.pointer.startWorldY : worldPt.y;
+    const x2 = worldPt.x;
+    const y2 = worldPt.y;
+    sendWs({
+      type: 'SANDBOX_DROP_SOLDIERS',
+      factionId: state.myFactionId,
+      x1,
+      y1,
+      x2,
+      y2,
+      isArcher: state.sandboxDropArcher,
+    });
+  } else if (state.pointer.mode === 'SELECT') {
     if (state.pointer.isDragging) {
       hideEnemyCardsPopover();
       // Rule C3: Commit diameter-circle selection! Does NOT change soldier behavior.
@@ -2269,6 +2321,87 @@ function drawBattlefield(dt) {
     ctx.restore();
   }
 
+  // 4.5. Draw Sandbox Soldier-Drop Diagonal Line & Square Formation Preview
+  if (state.pointer.active && state.pointer.mode === 'SANDBOX_DROP') {
+    const x1 = state.pointer.startWorldX;
+    const y1 = state.pointer.startWorldY;
+    const x2 = state.pointer.currWorldX;
+    const y2 = state.pointer.currWorldY;
+    const clampX = (v) => Math.max(0, Math.min(snap.mapWidth, v));
+    const clampY = (v) => Math.max(0, Math.min(snap.mapHeight, v));
+    const cx1 = clampX(x1);
+    const cy1 = clampY(y1);
+    const cx2 = clampX(x2);
+    const cy2 = clampY(y2);
+    const minX = Math.min(cx1, cx2);
+    const minY = Math.min(cy1, cy2);
+    const w = Math.abs(cx2 - cx1);
+    const h = Math.abs(cy2 - cy1);
+    const myColor = state.factionMap.get(state.myFactionId)?.color || '#1B1D21';
+    const pts = computeRectFormation(x1, y1, x2, y2, snap.mapWidth, snap.mapHeight);
+
+    ctx.save();
+    // Rectangular area
+    ctx.fillStyle = hexWithAlpha(myColor, 0.08);
+    ctx.fillRect(minX, minY, w, h);
+    ctx.lineWidth = 1.6 / zoom;
+    ctx.strokeStyle = hexWithAlpha(myColor, 0.85);
+    ctx.strokeRect(minX, minY, w, h);
+
+    // Diagonal line
+    ctx.setLineDash([4 / zoom, 4 / zoom]);
+    ctx.beginPath();
+    ctx.moveTo(cx1, cy1);
+    ctx.lineTo(cx2, cy2);
+    ctx.strokeStyle = hexWithAlpha(myColor, 0.55);
+    ctx.lineWidth = 1.2 / zoom;
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Corner anchors
+    const anchorR = 3.2 / zoom;
+    ctx.fillStyle = hexWithAlpha(myColor, 0.9);
+    ctx.beginPath();
+    ctx.arc(cx1, cy1, anchorR, 0, Math.PI * 2);
+    ctx.arc(cx2, cy2, anchorR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Formation soldier preview dots
+    const previewR = GAME_CONFIG.SOLDIER_RADIUS;
+    ctx.globalAlpha = 0.72;
+    for (const pt of pts) {
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, previewR, 0, Math.PI * 2);
+      ctx.fillStyle = myColor;
+      ctx.fill();
+      if (state.sandboxDropArcher) {
+        const a = previewR * 0.6;
+        ctx.beginPath();
+        ctx.moveTo(pt.x - a, pt.y);
+        ctx.lineTo(pt.x + a, pt.y);
+        ctx.moveTo(pt.x + a * 0.1, pt.y - a * 0.7);
+        ctx.lineTo(pt.x + a, pt.y);
+        ctx.lineTo(pt.x + a * 0.1, pt.y + a * 0.7);
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 1.1;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.stroke();
+      }
+    }
+    ctx.globalAlpha = 1;
+
+    // Count label
+    const unitLabel = state.sandboxDropArcher ? '弓兵' : '正常';
+    const fontSize = Math.max(10, Math.round(12 / zoom));
+    ctx.font = `700 ${fontSize}px 'Inter', sans-serif`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'bottom';
+    ctx.fillStyle = '#1B1D21';
+    ctx.fillText(`降兵 ${pts.length} 隻（${unitLabel}）`, minX, Math.max(fontSize + 4, minY - 6 / zoom));
+    ctx.restore();
+  }
+
   ctx.restore();
 }
 
@@ -2596,6 +2729,20 @@ document.getElementById('btn-sb-freeze').addEventListener('click', () => {
       reconnectToken: tok,
     });
   }
+});
+
+document.getElementById('btn-sb-drop-mode')?.addEventListener('click', () => {
+  state.sandboxDropActive = !state.sandboxDropActive;
+  if (state.sandboxDropActive) {
+    state.panToolActive = false;
+    document.getElementById('btn-toggle-pan')?.classList.remove('active');
+  }
+  updateHud();
+});
+
+document.getElementById('btn-sb-drop-unit')?.addEventListener('click', () => {
+  state.sandboxDropArcher = !state.sandboxDropArcher;
+  updateHud();
 });
 
 // Initialize

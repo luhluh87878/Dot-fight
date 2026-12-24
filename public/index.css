@@ -647,6 +647,14 @@ input[type='range'] {
   min-width: 0;
   max-width: calc(100% - 190px);
 }
+.sandbox-bar .btn.active {
+  background: var(--ink);
+  color: #fff;
+  border-color: var(--ink);
+}
+#battlefield-canvas.drop-mode {
+  cursor: crosshair;
+}
 
 .gameover-banner {
   position: fixed;

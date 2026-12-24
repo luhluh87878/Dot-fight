@@ -35,6 +35,52 @@ import { SeededRNG } from './prng.js';
  * - Strict chronological event ordering + seeded PRNG shuffling of simultaneous events
  * - Live state re-validation prior to executing every single queued event
  */
+export function computeRectFormation(x1, y1, x2, y2, mapWidth, mapHeight, maxCount = 400) {
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const cx1 = clamp(Number(x1) || 0, 0, mapWidth);
+  const cy1 = clamp(Number(y1) || 0, 0, mapHeight);
+  const cx2 = clamp(Number(x2) || 0, 0, mapWidth);
+  const cy2 = clamp(Number(y2) || 0, 0, mapHeight);
+
+  const minX = Math.min(cx1, cx2);
+  const maxX = Math.max(cx1, cx2);
+  const minY = Math.min(cy1, cy2);
+  const maxY = Math.max(cy1, cy2);
+  const w = maxX - minX;
+  const h = maxY - minY;
+  const baseSpacing = GAME_CONFIG.SQUARE_FORMATION_SPACING;
+
+  if (w < baseSpacing * 0.45 && h < baseSpacing * 0.45) {
+    return [{ x: (minX + maxX) / 2, y: (minY + maxY) / 2 }];
+  }
+
+  let step = baseSpacing;
+  let cols = Math.max(1, Math.floor(w / step) + 1);
+  let rows = Math.max(1, Math.floor(h / step) + 1);
+
+  if (cols * rows > maxCount) {
+    const area = Math.max(1, w * h);
+    step = Math.max(baseSpacing, Math.sqrt(area / maxCount));
+    cols = Math.max(1, Math.floor(w / step) + 1);
+    rows = Math.max(1, Math.floor(h / step) + 1);
+  }
+
+  const startX = minX + (w - (cols - 1) * step) / 2;
+  const startY = minY + (h - (rows - 1) * step) / 2;
+  const pts = [];
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      if (pts.length >= maxCount) break;
+      pts.push({
+        x: clamp(startX + c * step, 0, mapWidth),
+        y: clamp(startY + r * step, 0, mapHeight),
+      });
+    }
+    if (pts.length >= maxCount) break;
+  }
+  return pts;
+}
+
 export class GameEngine {
   constructor(options = {}) {
     const seed = options.seed !== undefined ? options.seed : Date.now();
@@ -477,6 +523,8 @@ export class GameEngine {
     command = { type: 'NONE' },
     garrison = null,
     ignoreBaseCapacity = false,
+    isArcher = false,
+    skipRecalc = false,
   }) {
     const faction = this.factions.get(factionId);
     if (!faction || faction.eliminated) return null;
@@ -503,15 +551,49 @@ export class GameEngine {
       garrison,
       autoTarget: null,
       ignoreBaseCapacity: Boolean(ignoreBaseCapacity),
-      isArcher: false,
+      isArcher: Boolean(isArcher),
       archerCooldown: 0,
       arrowHits: 0,
       shockMarks: {},
       fireMarks: {},
     };
     this.soldiers.set(sId, soldier);
-    this.recalculateFactionCounts();
+    if (!skipRecalc) {
+      this.recalculateFactionCounts();
+    }
     return soldier;
+  }
+
+  /**
+   * Sandbox drop: spawns a square-formation grid inside the rectangle defined by (x1, y1)-(x2, y2).
+   * Overlapping at the same coordinates is allowed.
+   */
+  spawnSandboxFormation(factionId, x1, y1, x2, y2, isArcher = false) {
+    if (this.gameOver || this.phase !== 'PLAYING') return { ok: false, count: 0 };
+    const faction = this.factions.get(factionId);
+    if (!faction || faction.eliminated) return { ok: false, count: 0 };
+
+    const pts = computeRectFormation(x1, y1, x2, y2, this.mapWidth, this.mapHeight);
+    let count = 0;
+    for (const pt of pts) {
+      const s = this.addSoldier({
+        factionId,
+        x: pt.x,
+        y: pt.y,
+        state: 'IDLE',
+        isArcher: Boolean(isArcher),
+        skipRecalc: true,
+      });
+      if (s) count++;
+    }
+    this.recalculateFactionCounts();
+    this.updateFactionProduction(factionId);
+    this.logEvent('SANDBOX_DROP_SOLDIERS', {
+      factionId,
+      count,
+      isArcher: Boolean(isArcher),
+    });
+    return { ok: true, count };
   }
 
   getRingSlotWorldPos(base, ringIdx, slotIdx) {

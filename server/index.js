@@ -887,6 +887,25 @@ function handleClientMessage(conn, msg) {
       break;
     }
 
+    case 'SANDBOX_DROP_SOLDIERS': {
+      const room = rooms.get(conn.roomId);
+      if (!room || room.mode !== 'SANDBOX' || !room.engine) return;
+      const actingFaction = msg.factionId ? String(msg.factionId) : conn.factionId;
+      room.engine.spawnSandboxFormation(
+        actingFaction,
+        msg.x1,
+        msg.y1,
+        msg.x2,
+        msg.y2,
+        Boolean(msg.isArcher)
+      );
+      room.broadcast({
+        type: 'SNAPSHOT',
+        snapshot: room.engine.getSnapshot(),
+      });
+      break;
+    }
+
     case 'LEAVE_ROOM': {
       const room = rooms.get(conn.roomId);
       if (conn.userId) clearUserActiveMatchIfMatches(conn.userId, conn.roomId);
