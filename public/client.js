@@ -148,7 +148,7 @@ document.getElementById('modal-results-wrap')?.addEventListener('click', (e) => 
     b.classList.toggle('active', b === btn);
   }
   for (const p of wrap.querySelectorAll('[data-pane]')) {
-    p.classList.toggle('hidden', p.dataset.pane !== btn.dataset.pane);
+    p.classList.toggle('hidden', p.dataset.pane !== btn.dataset.paneBtn);
   }
 });
 
