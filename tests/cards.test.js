@@ -31,6 +31,7 @@ function createCardMatch({
     seed,
     enableCards: true,
     towerChances,
+    openingShieldDuration: 0,
     players,
     customMap: { width: 1200, height: 800, bases },
   });
@@ -45,6 +46,7 @@ test('Card catalog has 20 cards and 8-choose-3 draft gates match start', () => {
   assert.equal(new Set(drawn).size, 8);
 
   const engine = new GameEngine({
+    openingShieldDuration: 0,
     seed: 77,
     enableCards: true,
     players: [
@@ -124,6 +126,7 @@ test('Opening ring cards (0 default, half + full additive), HP boost 1.2x, Prod 
 
 test('60s interval cards: Outer Ring Summon (40), Enemy Surround Summon, Extra Troop Ring, Enemy Conversion, Burst & Permanent Speed', () => {
   const engine = new GameEngine({
+    openingShieldDuration: 0,
     seed: 555,
     enableCards: true,
     players: [
@@ -212,6 +215,7 @@ test('60s interval cards: Outer Ring Summon (40), Enemy Surround Summon, Extra T
 
 test('Capture Reward summons 5 soldiers that do NOT occupy local base production capacity', () => {
   const engine = new GameEngine({
+    openingShieldDuration: 0,
     seed: 333,
     enableCards: true,
     players: [
@@ -259,6 +263,7 @@ test('Capture Reward summons 5 soldiers that do NOT occupy local base production
 
 test('Four Tower Types: Gun bullet kill, Shockwave 2-mark per faction, Fire 1-per-base & enter/exit marks, Slow 0.5x stacking & offline freeze', () => {
   const engine = new GameEngine({
+    openingShieldDuration: 0,
     seed: 888,
     enableCards: false,
     players: [

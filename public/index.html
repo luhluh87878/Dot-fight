@@ -357,6 +357,9 @@
           <button id="btn-sim-disconnect" class="hud-icon-btn" type="button" title="模擬斷線凍結">
             模擬離線
           </button>
+          <button id="btn-open-match-cards-hud" class="hud-icon-btn" type="button" title="本場所有被選卡牌與數量">
+            卡牌統計
+          </button>
           <button id="btn-open-rules-hud" class="hud-icon-btn" type="button" title="查看遊戲規則說明">
             規則
           </button>
@@ -498,6 +501,19 @@
 
     <!-- In-battle elimination notices -->
     <div id="notice-feed" class="notice-feed" aria-live="polite"></div>
+
+    <!-- In-Battle Match Card Pick Count Overlay (Only card names + counts) -->
+    <div id="match-cards-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="match-cards-title">
+      <section class="rules-shell match-cards-shell">
+        <header class="rules-header">
+          <div>
+            <h2 id="match-cards-title">本場被選卡牌統計</h2>
+          </div>
+          <button id="btn-close-match-cards" class="btn btn-secondary btn-sm" type="button">關閉</button>
+        </header>
+        <div id="match-cards-content" class="rules-content"></div>
+      </section>
+    </div>
 
     <!-- Friends, Invitations & Win Rate Overlay -->
     <div id="friends-overlay" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="friends-modal-title">

@@ -1818,3 +1818,6 @@ input[type='range'] {
   border-radius: 9px;
   font-size: 0.88rem;
 }
+
+#match-cards-overlay { z-index: 81; }
+.match-cards-shell { max-width: 440px; }

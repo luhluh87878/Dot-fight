@@ -13,6 +13,7 @@ function createCustomArena(seed = 12345, factionCount = 3) {
     players.push({ isAI: false, reconnectToken: `secret_${i}` });
   }
   const engine = new GameEngine({
+    openingShieldDuration: 0,
     seed,
     players,
     customMap: { width: 1200, height: 900, bases: [] },

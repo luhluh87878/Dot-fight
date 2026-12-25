@@ -118,6 +118,10 @@ export class GameEngine {
         : null;
     this.draftRemaining =
       this.enableCards && this.draftTimeLimit !== null ? this.draftTimeLimit : null;
+    this.openingShieldDuration =
+      options.openingShieldDuration !== undefined
+        ? Number(options.openingShieldDuration)
+        : GAME_CONFIG.OPENING_SHIELD_DURATION;
     this.cardTowerChances = options.towerChances || {};
 
     if (!options.empty) {
@@ -1624,6 +1628,15 @@ export class GameEngine {
     });
   }
 
+  isBaseShielded(base) {
+    return (
+      this.phase === 'PLAYING' &&
+      this.openingShieldDuration > 0 &&
+      this.time <= this.openingShieldDuration &&
+      Boolean(base && base.ownerId)
+    );
+  }
+
   executeBaseContactEvent(ev) {
     const soldier = this.soldiers.get(ev.soldierId);
     const base = this.bases.get(ev.baseId);
@@ -1649,6 +1662,19 @@ export class GameEngine {
 
     // Re-read base's LIVE ownership!
     if (base.ownerId !== soldier.factionId) {
+      // Opening 15s shield on all non-neutral bases: enemy soldiers die immediately on contact without dealing damage
+      if (this.isBaseShielded(base)) {
+        this.destroySoldier(soldier);
+        this.updateFactionProduction(soldier.factionId);
+        this.logEvent('BASE_SHIELD_BLOCK', {
+          soldierId: soldier.id,
+          attacker: soldier.factionId,
+          baseId: base.id,
+          ownerId: base.ownerId,
+        });
+        return;
+      }
+
       // -----------------------------------------------------------------------
       // ATTACK on Enemy or Neutral Base (Sections 2.3, 2.4, 2.8)
       // -----------------------------------------------------------------------

@@ -14,11 +14,12 @@ function pad(cards) {
   return out;
 }
 
-function match({ cardsA = [], cardsB = [], bases, seed = 4242, draftTimeLimit } = {}) {
+function match({ cardsA = [], cardsB = [], bases, seed = 4242, draftTimeLimit, openingShieldDuration = 0 } = {}) {
   return new GameEngine({
     seed,
     enableCards: true,
     draftTimeLimit,
+    openingShieldDuration,
     players: [
       { id: 'A', isAI: false, cards: pad(cardsA) },
       { id: 'B', isAI: false, cards: pad(cardsB) },
@@ -545,4 +546,42 @@ test('UserStore: rename, friend request accept/decline, and human-vs-human win r
   assert.equal(s1.friends[0].pvpGames, 1);
   assert.equal(s1.friends[0].winRate, 0);
   assert.equal(formatWinRate(1, 3), 33.3);
+});
+
+test('Opening 15s shield: non-neutral bases kill enemy soldiers on contact for 15s, neutral bases unshielded, expires after 15s', () => {
+  const e = match({ openingShieldDuration: GAME_CONFIG.OPENING_SHIELD_DURATION }); // uses GAME_CONFIG.OPENING_SHIELD_DURATION (15)
+  assert.equal(e.openingShieldDuration, 15);
+  const baseA = e.bases.get('BaseA');
+  const baseB = e.bases.get('BaseB');
+  const n1 = e.bases.get('N1');
+  const initHpB = baseB.hp;
+
+  // Enemy A soldier touches non-neutral BaseB during <= 15s -> dies immediately, BaseB unharmed
+  const attacker = e.addSoldier({ factionId: 'A', x: baseB.x - 10, y: baseB.y });
+  e.issueCommand('A', [attacker.id], { type: 'BASE', baseId: 'BaseB' });
+  run(e, 0.5);
+  assert.ok(!e.soldiers.has(attacker.id), 'enemy soldier dies on shielded non-neutral base');
+  assert.equal(baseB.hp, initHpB, 'shielded base takes 0 damage');
+  assert.equal(baseB.ownerId, 'B');
+
+  // Neutral base N1 is NOT shielded during opening 15s -> takes damage normally
+  const nAttacker = e.addSoldier({ factionId: 'A', x: n1.x - 10, y: n1.y });
+  const initHpN = n1.hp;
+  e.issueCommand('A', [nAttacker.id], { type: 'BASE', baseId: 'N1' });
+  run(e, 0.5);
+  assert.equal(n1.hp, initHpN - 1, 'neutral base is not shielded');
+
+  // Friendly soldier can still upgrade/repair own shielded base BaseA
+  baseA.hp = baseA.maxHp - 1;
+  const healer = e.addSoldier({ factionId: 'A', x: baseA.x + 10, y: baseA.y });
+  e.issueCommand('A', [healer.id], { type: 'BASE', baseId: 'BaseA' });
+  run(e, 0.5);
+  assert.equal(baseA.hp, baseA.maxHp, 'friendly soldier still repairs shielded base');
+
+  // Advance past 15s -> shield expires, enemy soldier deals damage normally
+  e.time = 15.1;
+  const postAttacker = e.addSoldier({ factionId: 'A', x: baseB.x - 10, y: baseB.y });
+  e.issueCommand('A', [postAttacker.id], { type: 'BASE', baseId: 'BaseB' });
+  run(e, 0.5);
+  assert.equal(baseB.hp, initHpB - 1, 'after 15s shield expires, base takes damage');
 });

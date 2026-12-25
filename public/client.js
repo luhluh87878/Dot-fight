@@ -2340,6 +2340,20 @@ function drawBattlefield(dt) {
       ctx.restore();
     }
 
+    // Opening 15s lethal shield on all non-neutral bases
+    if (owner && snap.phase === 'PLAYING' && snap.time <= GAME_CONFIG.OPENING_SHIELD_DURATION) {
+      const shieldR = b.effectiveRadius + 4.5;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, shieldR, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(14, 165, 233, 0.88)';
+      ctx.lineWidth = Math.max(1.6, 2.2 / zoom);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // 1c. Center Faction Letter on Player Bases ONLY (Rule D1: neutral gray shows NO text)
     if (owner) {
       const code = owner.id;
@@ -3221,10 +3235,65 @@ function initPwaInstall() {
   });
 }
 
+function renderMatchCardsModal() {
+  const ov = document.getElementById('match-cards-overlay');
+  const content = document.getElementById('match-cards-content');
+  if (!ov || !content || ov.classList.contains('hidden')) return;
+
+  const snap = state.snapshot;
+  const counts = new Map();
+  if (snap && Array.isArray(snap.factions)) {
+    for (const f of snap.factions) {
+      if (!f.draftReady || !Array.isArray(f.cards)) continue;
+      for (const cid of f.cards) {
+        counts.set(cid, (counts.get(cid) || 0) + 1);
+      }
+    }
+  }
+
+  if (counts.size === 0) {
+    content.innerHTML = '<p class="stats-empty">尚無玩家完成選卡。</p>';
+    return;
+  }
+
+  const rows = Array.from(counts.entries())
+    .map(([id, n]) => ({ id, name: CARD_BY_ID[id]?.name || id, n }))
+    .sort((a, b) => b.n - a.n || a.name.localeCompare(b.name, 'zh-Hant'))
+    .map(
+      (item) =>
+        `<tr><td>${item.name.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])}</td><td class="num"><strong>${item.n}</strong></td></tr>`
+    )
+    .join('');
+
+  content.innerHTML = `<div class="rules-table-wrap"><table class="rules-table">
+    <thead><tr><th>卡牌名稱</th><th class="num">被選數量</th></tr></thead>
+    <tbody>${rows}</tbody>
+  </table></div>`;
+}
+
+function initMatchCardsUi() {
+  const ov = document.getElementById('match-cards-overlay');
+  if (!ov) return;
+  const open = () => {
+    ov.classList.remove('hidden');
+    renderMatchCardsModal();
+  };
+  const close = () => ov.classList.add('hidden');
+  document.getElementById('btn-open-match-cards-hud')?.addEventListener('click', open);
+  document.getElementById('btn-close-match-cards')?.addEventListener('click', close);
+  ov.addEventListener('click', (e) => {
+    if (e.target === ov) close();
+  });
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !ov.classList.contains('hidden')) close();
+  });
+}
+
 // Initialize
 refreshSavedBanner();
 initRulesUi();
 initGlobalStatsUi();
+initMatchCardsUi();
 initPwaInstall();
 initGoogleAuth();
 requestAnimationFrame(renderLoop);

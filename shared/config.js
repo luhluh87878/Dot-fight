@@ -12,6 +12,7 @@ export const GAME_CONFIG = {
   OPENING_PHASE_SECONDS: 60, // captures within this many seconds of battle start count as "opening captures" in statistics
   STATS_MIN_SAMPLES: 20, // global statistics show "資料不足" below this many samples
   START_ARROW_DURATION: 3.0, // seconds to show home-base indicator arrow at battle start
+  OPENING_SHIELD_DURATION: 15.0, // seconds at battle start during which non-neutral bases have a lethal shield against enemy soldiers
 
   // Soldier unit parameters
   SOLDIER_RADIUS: 4.5,
