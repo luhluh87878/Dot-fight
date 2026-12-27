@@ -3197,9 +3197,13 @@ function updateAutoAttackButton() {
     return;
   }
   const target = state.snapshot?.bases?.find((b) => b.id === state.autoAttack.targetBaseId);
-  autoAttackBtn.textContent = target?.ownerId
-    ? `自動攻擊：開 (→ ${target.ownerId})`
-    : '自動攻擊：開';
+  if (!target?.ownerId) {
+    autoAttackBtn.textContent = '自動攻擊：開';
+  } else if (target.ownerId === state.myFactionId) {
+    autoAttackBtn.textContent = '自動攻擊：開 (補血至50%)';
+  } else {
+    autoAttackBtn.textContent = `自動攻擊：開 (→ ${target.ownerId})`;
+  }
 }
 
 function pickRandomEnemyBase(excludeBaseId = null) {
@@ -3233,7 +3237,12 @@ function runAutoAttackTick(forceDispatch = false) {
   }
 
   let targetBase = state.snapshot.bases.find((b) => b.id === state.autoAttack.targetBaseId);
-  if (!targetBase || !targetBase.ownerId || targetBase.ownerId === state.myFactionId) {
+  const capturedAndHalfHp =
+    targetBase &&
+    targetBase.ownerId === state.myFactionId &&
+    targetBase.hp >= targetBase.maxHp * 0.5;
+
+  if (!targetBase || !targetBase.ownerId || capturedAndHalfHp) {
     targetBase = pickRandomEnemyBase(state.autoAttack.targetBaseId);
     if (!targetBase) {
       stopAutoAttack();
@@ -3241,6 +3250,8 @@ function runAutoAttackTick(forceDispatch = false) {
     }
     state.autoAttack.targetBaseId = targetBase.id;
     forceDispatch = true;
+    updateAutoAttackButton();
+  } else {
     updateAutoAttackButton();
   }
 
