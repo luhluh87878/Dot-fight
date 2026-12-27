@@ -5,6 +5,7 @@ import { GAME_CONFIG } from '../shared/config.js';
 import { GameEngine } from '../shared/engine.js';
 import { generateMap } from '../shared/mapGen.js';
 import { SeededRNG } from '../shared/prng.js';
+import { AIController, STRATEGY_POOL } from '../shared/ai.js';
 
 const DT = 1 / 60;
 const FILLERS = ['PERMANENT_SPEED', 'BASE_PROD_BOOST', 'BASE_HP_BOOST'];
@@ -585,3 +586,86 @@ test('Opening 15s shield: non-neutral bases kill enemy soldiers on contact for 1
   run(e, 0.5);
   assert.equal(baseB.hp, initHpB - 1, 'after 15s shield expires, base takes damage');
 });
+
+test('AI Atomic Strategy Pool: A/B/C weighted selection, threat scoring, anti-suicide guard, and P-06 staging', () => {
+  assert.ok(
+    STRATEGY_POOL.A.length + STRATEGY_POOL.B.length + STRATEGY_POOL.C.length >= 12,
+    'strategy pool has at least 12 atomic strategies across A, B, C'
+  );
+
+  const e = new GameEngine({
+    seed: 777,
+    enableCards: true,
+    openingShieldDuration: 0,
+    players: [
+      { id: 'A', isAI: false, cards: ['GUN_TOWER', 'FIRE_TOWER', 'BASE_HP_BOOST'] },
+      { id: 'B', isAI: true, cards: ['BURST_SPEED', 'PERMANENT_SPEED', 'CAPTURE_REWARD'] },
+    ],
+    customMap: {
+      mapWidth: 1200,
+      mapHeight: 900,
+      bases: [
+        { id: 'BaseA', x: 250, y: 450, ownerId: 'A', level: 2, maxLevel: 5 },
+        { id: 'BaseB', x: 950, y: 450, ownerId: 'B', level: 1, maxLevel: 5 },
+        { id: 'Neu1', x: 750, y: 450, ownerId: null, level: 1, maxLevel: 5 },
+      ],
+    },
+  });
+
+  const ai = new AIController(e);
+  const fB = e.factions.get('B');
+  const profile = ai.ensureProfile(fB);
+  assert.ok(STRATEGY_POOL.A.some((s) => s.id === profile.A), 'picked valid A strategy');
+  assert.ok(STRATEGY_POOL.B.some((s) => s.id === profile.B), 'picked valid B strategy');
+  assert.ok(STRATEGY_POOL.C.some((s) => s.id === profile.C), 'picked valid C strategy');
+
+  // Verify threatScore in buildWorldCache (BaseA with GUN +50 and FIRE +80 = 130)
+  const hasGun = Array.from(e.towers.values()).some((t) => t.baseId === 'BaseA' && t.type === 'GUN');
+  if (!hasGun) {
+    e.towers.set('T_TEST_GUN', { id: 'T_TEST_GUN', baseId: 'BaseA', ownerId: 'A', type: 'GUN' });
+  }
+  const cache = ai.buildWorldCache();
+  const baseANode = cache.allBases.find((n) => n.id === 'BaseA');
+  assert.equal(baseANode.threatScore, 130, 'GUN(50) + FIRE(80) = 130 threatScore');
+  assert.equal(baseANode.towerCount, 2, 'towerCount is 2');
+
+  // Anti-suicide guard: 10 soldiers cannot attack BaseA with 2 towers (requires > 0 + 2*15 = 30)
+  assert.equal(ai.canSafelyAttackEnemy(10, baseANode), false);
+  assert.equal(ai.canSafelyAttackEnemy(31, baseANode), true);
+
+  // P-06 Anti-cap staging: fill BaseB to >= 85% of Lv1 cap (9) -> 8 soldiers
+  const baseB = e.bases.get('BaseB');
+  for (let i = 0; i < 8; i++) {
+    const s = e.addSoldier({ factionId: 'B', x: 950, y: 450 });
+    e.assignSoldierToBaseGarrison(s, baseB);
+  }
+  const cache2 = ai.buildWorldCache();
+  const baseBNode = cache2.allBases.find((n) => n.id === 'BaseB');
+  assert.ok(baseBNode.localUnits >= 8 && baseBNode.localCap === 9);
+
+  const ctxMock = {
+    factionId: 'B',
+    faction: fB,
+    profile: { A: 'P-01', B: 'P-06', C: 'P-10' },
+    cache: cache2,
+    myNodes: [baseBNode],
+    enemyNodes: [cache2.allBases.find((n) => n.id === 'BaseA')],
+    neutralNodes: [cache2.allBases.find((n) => n.id === 'Neu1')],
+    idleSoldiers: cache2.idleByFaction.get('B') || [],
+    stagingSoldiers: [],
+    mapPhase: 'EARLY',
+    totalUnits: fB.soldierCount,
+    maxCap: fB.populationCap,
+    now: 1.0,
+  };
+  const staged = ai.executeP06AntiCapStaging(ctxMock);
+  assert.equal(staged, true, 'P-06 stages 70% of near-full base garrison into open space');
+
+  // Run multi-second AI simulation loop without errors
+  for (let step = 0; step < 300; step++) {
+    ai.update(DT);
+    e.step(DT);
+  }
+  assert.ok(e.time > 4.5, 'simulation advanced smoothly with AIController');
+});
+
