@@ -24,9 +24,9 @@ export const GAME_CONFIG = {
   SQUARE_FORMATION_SPACING: 13.5,
 
   // Archer conversion card parameters
-  ARCHER_CONVERT_INTERVAL: 1.0, // convert 1 random normal soldier every 1s
+  ARCHER_CONVERT_INTERVAL: 0.5, // convert 1 random normal soldier every 0.5s
   ARCHER_RANGE_MULT: 10, // attack range = 10 * SOLDIER_RADIUS (center-to-center: 45)
-  ARCHER_ATTACK_INTERVAL: 1.2, // seconds between shots
+  ARCHER_ATTACK_INTERVAL: 1.0, // seconds between shots
   ARCHER_ARROW_SPEED: 480, // fast locked-target arrow speed (world units/sec)
   ARCHER_ARROW_RADIUS: 2.0,
   ARCHER_HITS_TO_KILL: 3, // cross-faction shared arrow hit counter threshold

@@ -845,7 +845,7 @@ export function stepArchersAndArrows(engine, dt, spatialGrid = null) {
     }
   }
 
-  // 2. Archer Ranged Firing (Radius = 10 * SOLDIER_RADIUS = 45, Cooldown = 1.2s)
+  // 2. Archer Ranged Firing (Radius = 10 * SOLDIER_RADIUS = 45, Cooldown = 1.0s)
   const archerRange = GAME_CONFIG.SOLDIER_RADIUS * GAME_CONFIG.ARCHER_RANGE_MULT;
   const archers = [];
   for (const s of engine.soldiers.values()) {

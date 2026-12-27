@@ -121,18 +121,18 @@ test('Level cap 8 is reachable: Lv6 data exists and upgrade past natural Lv5 wor
   assert.ok(a.level >= 6, `expected level >= 6, got ${a.level}`);
 });
 
-test('ARCHER_CONVERSION converts 1 normal soldier per second without changing soldier count', () => {
+test('ARCHER_CONVERSION converts 1 normal soldier every 0.5s without changing soldier count', () => {
   const e = match({ cardsA: ['ARCHER_CONVERSION'] });
   for (let i = 0; i < 6; i++) e.addSoldier({ factionId: 'A', x: 100 + i * 15, y: 200 });
   const total = () => Array.from(e.soldiers.values()).filter((s) => s.factionId === 'A').length;
   const archers = () =>
     Array.from(e.soldiers.values()).filter((s) => s.factionId === 'A' && s.isArcher).length;
   const initialIds = Array.from(e.soldiers.values()).filter((s) => s.factionId === 'A').map((s) => s.id);
-  run(e, 0.9);
+  run(e, 0.4);
   assert.equal(archers(), 0);
   run(e, 0.15);
   assert.equal(archers(), 1);
-  run(e, 2.0);
+  run(e, 1.0);
   assert.equal(archers(), 3);
   // Conversion never adds/removes soldiers: every original soldier still exists, same ids
   for (const id of initialIds) assert.ok(e.soldiers.has(id));
@@ -141,7 +141,7 @@ test('ARCHER_CONVERSION converts 1 normal soldier per second without changing so
   assert.equal(Array.from(e.soldiers.values()).filter((s) => s.factionId === 'B' && s.isArcher).length, 0);
 });
 
-test('Archer: range 45, 1.2s interval, locked arrow, 3 hits kill (shared counter), melee collision preserved', () => {
+test('Archer: range 45, 1.0s interval, locked arrow, 3 hits kill (shared counter), melee collision preserved', () => {
   const e = match({ cardsA: ['ARCHER_CONVERSION'] });
   const archer = e.addSoldier({ factionId: 'A', x: 600, y: 200 });
   archer.isArcher = true;
@@ -169,7 +169,7 @@ test('Archer: range 45, 1.2s interval, locked arrow, 3 hits kill (shared counter
   assert.ok(shots >= 1);
   assert.ok(near.arrowHits >= 1 || !e.soldiers.has(near.id));
   assert.equal(GAME_CONFIG.ARCHER_HITS_TO_KILL, 3);
-  assert.equal(GAME_CONFIG.ARCHER_ATTACK_INTERVAL, 1.2);
+  assert.equal(GAME_CONFIG.ARCHER_ATTACK_INTERVAL, 1.0);
 });
 
 test('Archer kills target after exactly 3 arrow hits, counted across factions', () => {
