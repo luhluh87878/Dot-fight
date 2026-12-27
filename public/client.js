@@ -80,6 +80,13 @@ const state = {
     isDragging: false,
   },
 
+  tripleTap: {
+    count: 0,
+    lastTime: 0,
+    startX: 0,
+    startY: 0,
+  },
+
   // Multi-touch pinch/pan tracking
   activeTouches: new Map(), // pointerId -> { x, y }
   pinchPrevDist: null,
@@ -1732,6 +1739,22 @@ function computeLiveDiameterSelection(x1, y1, x2, y2) {
   return ids;
 }
 
+function resetTripleTap() {
+  state.tripleTap.count = 0;
+  state.tripleTap.lastTime = 0;
+  state.tripleTap.startX = 0;
+  state.tripleTap.startY = 0;
+}
+
+function selectAllFriendlySoldiers() {
+  const ids = new Set();
+  for (const [id, rs] of state.renderSoldiers.entries()) {
+    if (rs.factionId !== state.myFactionId || rs.stateCode === 3) continue;
+    ids.add(id);
+  }
+  return ids;
+}
+
 function findBaseAtWorldPoint(wx, wy, isTouch = false) {
   if (!state.snapshot) return null;
   const screenPad = isTouch ? 16 : 6;
@@ -2007,6 +2030,7 @@ function finishPointer(e) {
     state.pinchGestureOccurred = false;
     state.pointer.active = false;
     state.pointer.isDragging = false;
+    resetTripleTap();
     if (!state.panToolActive && !state.spacePressed) canvas.classList.remove('panning');
     return;
   }
@@ -2016,6 +2040,7 @@ function finishPointer(e) {
     if (e.pointerId === state.pointer.pointerId) {
       state.pointer.active = false;
       state.pointer.isDragging = false;
+      resetTripleTap();
       if (!state.panToolActive && !state.spacePressed) canvas.classList.remove('panning');
     }
     return;
@@ -2032,6 +2057,7 @@ function finishPointer(e) {
   state.pointer.currWorldY = worldPt.y;
 
   if (state.pointer.mode === 'SANDBOX_DROP') {
+    resetTripleTap();
     const x1 = state.pointer.isDragging ? state.pointer.startWorldX : worldPt.x;
     const y1 = state.pointer.isDragging ? state.pointer.startWorldY : worldPt.y;
     const x2 = worldPt.x;
@@ -2046,6 +2072,7 @@ function finishPointer(e) {
       isArcher: state.sandboxDropArcher,
     });
   } else if (state.pointer.mode === 'SANDBOX_CLEAR') {
+    resetTripleTap();
     const x1 = state.pointer.isDragging ? state.pointer.startWorldX : worldPt.x;
     const y1 = state.pointer.isDragging ? state.pointer.startWorldY : worldPt.y;
     const x2 = worldPt.x;
@@ -2059,6 +2086,7 @@ function finishPointer(e) {
     });
   } else if (state.pointer.mode === 'SELECT') {
     if (state.pointer.isDragging) {
+      resetTripleTap();
       hideEnemyCardsPopover();
       // Rule C3: Commit diameter-circle selection! Does NOT change soldier behavior.
       state.selectedIds = computeLiveDiameterSelection(
@@ -2072,13 +2100,19 @@ function finishPointer(e) {
       // Single left-click / tap without dragging:
       // If soldiers are currently selected, dispatch immediately!
       if (state.selectedIds.size > 0) {
+        resetTripleTap();
         hideEnemyCardsPopover();
         dispatchSelectedToWorldPoint(worldPt.x, worldPt.y, isTouch);
       } else {
-        // Unselected click: check if clicking an enemy player's base to inspect their chosen cards
+        // Unselected click: check if clicking a base
         const clickedBase = findBaseAtWorldPoint(worldPt.x, worldPt.y, isTouch);
-        if (clickedBase && clickedBase.ownerId && clickedBase.ownerId !== state.myFactionId) {
-          showEnemyCardsPopover(clickedBase.ownerId);
+        if (clickedBase) {
+          resetTripleTap();
+          if (clickedBase.ownerId && clickedBase.ownerId !== state.myFactionId) {
+            showEnemyCardsPopover(clickedBase.ownerId);
+          } else {
+            hideEnemyCardsPopover();
+          }
         } else {
           const pickRad = isTouch
             ? Math.min(24, Math.max(9, 15 / state.camera.zoom))
@@ -2090,20 +2124,53 @@ function finishPointer(e) {
             worldPt.y
           );
           if (quickPick.size > 0) {
+            resetTripleTap();
             hideEnemyCardsPopover();
             state.selectedIds = quickPick;
             updateHud();
           } else {
             hideEnemyCardsPopover();
+            const now = performance.now();
+            const maxDist = isTouch ? 48 : 28;
+            const withinTime =
+              state.tripleTap.count > 0 && now - state.tripleTap.lastTime <= 420;
+            const withinDist =
+              state.tripleTap.count > 0 &&
+              Math.hypot(
+                e.clientX - state.tripleTap.startX,
+                e.clientY - state.tripleTap.startY
+              ) <= maxDist;
+
+            if (withinTime && withinDist) {
+              state.tripleTap.count += 1;
+              state.tripleTap.lastTime = now;
+            } else {
+              state.tripleTap.count = 1;
+              state.tripleTap.lastTime = now;
+              state.tripleTap.startX = e.clientX;
+              state.tripleTap.startY = e.clientY;
+            }
+
+            if (state.tripleTap.count >= 3) {
+              resetTripleTap();
+              const myFaction = state.factionMap.get(state.myFactionId);
+              if (state.snapshot?.phase === 'PLAYING' && myFaction && !myFaction.eliminated) {
+                state.selectedIds = selectAllFriendlySoldiers();
+                updateHud();
+              }
+            }
           }
         }
       }
     }
-  } else if (state.pointer.mode === 'PAN' && !state.pointer.isDragging && e.button === 2) {
-    // Right-click without dragging: if soldiers are selected, dispatch immediately! (Rule C3)
-    if (state.selectedIds.size > 0) {
-      hideEnemyCardsPopover();
-      dispatchSelectedToWorldPoint(worldPt.x, worldPt.y, false);
+  } else if (state.pointer.mode === 'PAN') {
+    resetTripleTap();
+    if (!state.pointer.isDragging && e.button === 2) {
+      // Right-click without dragging: if soldiers are selected, dispatch immediately! (Rule C3)
+      if (state.selectedIds.size > 0) {
+        hideEnemyCardsPopover();
+        dispatchSelectedToWorldPoint(worldPt.x, worldPt.y, false);
+      }
     }
   }
 
