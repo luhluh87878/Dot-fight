@@ -135,7 +135,7 @@ function exhaustive() {
     <li>緩速塔：半徑 ${C.SLOW_TOWER_RADIUS_MULT}×，敵方速度乘 ${C.SLOW_TOWER_SPEED_MULT}。</li>
   </ul>
   <h3>H. 其他卡牌常數</h3>
-  <p>區間卡牌每 ${C.CARD_INTERVAL} 秒；佔領獎勵同據點冷卻 ${C.CAPTURE_REWARD_COOLDOWN} 秒；爆發加速 ×${C.BURST_SPEED_MULTIPLIER} 持續 ${C.BURST_SPEED_DURATION} 秒；永久加速 ×${C.PERMANENT_SPEED_MULTIPLIER}；據點 HP 加成 ×${C.BASE_HP_BOOST_MULTIPLIER}；生產間隔加成 ×${C.BASE_PROD_BOOST_MULTIPLIER}。</p>
+  <p>區間卡牌每 ${C.CARD_INTERVAL} 秒；佔領獎勵同據點冷卻 ${C.CAPTURE_REWARD_COOLDOWN} 秒；焦土政策持續 ${C.SCORCHED_EARTH_DURATION} 秒、單據點冷卻 ${C.SCORCHED_EARTH_COOLDOWN} 秒；爆發加速 ×${C.BURST_SPEED_MULTIPLIER} 持續 ${C.BURST_SPEED_DURATION} 秒；永久加速 ×${C.PERMANENT_SPEED_MULTIPLIER}；據點 HP 加成 ×${C.BASE_HP_BOOST_MULTIPLIER}；生產間隔加成 ×${C.BASE_PROD_BOOST_MULTIPLIER}。</p>
   <h3>H2. 通知、結算與統計</h3>
   <ul class="rules-list">
     <li>戰局內通知只有「A 淘汰 B」（A 為奪下 B 最後一座據點的陣營），不顯示個別士兵擊殺。</li>

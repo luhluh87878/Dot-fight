@@ -2421,6 +2421,21 @@ function drawBattlefield(dt) {
       ctx.restore();
     }
 
+    // Scorched Earth: 3s post-capture uncapturable protection ring
+    if (b.scorched) {
+      const scR = b.effectiveRadius + 5.5;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, scR, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(249, 115, 22, 0.14)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(234, 88, 12, 0.92)';
+      ctx.lineWidth = Math.max(1.8, 2.4 / zoom);
+      ctx.setLineDash([5, 3]);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // 1c. Center Faction Letter on Player Bases ONLY (Rule D1: neutral gray shows NO text)
     if (owner) {
       const code = owner.id;

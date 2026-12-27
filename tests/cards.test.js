@@ -37,8 +37,8 @@ function createCardMatch({
   });
 }
 
-test('Card catalog has 20 cards and 8-choose-3 draft gates match start', () => {
-  assert.equal(CARD_CATALOG.length, 20);
+test('Card catalog has 21 cards and 8-choose-3 draft gates match start', () => {
+  assert.equal(CARD_CATALOG.length, 21);
 
   const rng = new SeededRNG(42);
   const drawn = drawWeightedCards(rng, DRAFT_OFFER_COUNT);

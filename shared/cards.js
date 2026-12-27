@@ -211,6 +211,16 @@ export const CARD_CATALOG = [
     detailDesc:
       '開局一次性觸發：每個己方據點開局立即獲得等同於當前最小同心圓全部容量的駐軍士兵（若與開局半圈補兵同選則直接相加為 1.5 倍最小圈兵力）。',
   },
+  {
+    id: 'SCORCHED_EARTH',
+    name: '焦土政策',
+    category: '據點',
+    triggerLabel: '失守後 3 秒禁佔',
+    weight: 9,
+    desc: '己方據點被佔領後的 3 秒內，任何勢力都無法再次佔領該據點。適合拖延敵方推進節奏並防止據點瞬間易主。',
+    detailDesc:
+      '己方據點被敵方佔領後的 3 秒內，即使血量為 0，再投入的兵力不論是哪一方都無法佔領該據點；單一據點冷卻 10 秒。',
+  },
 ];
 
 export const CARD_BY_ID = Object.fromEntries(CARD_CATALOG.map((c) => [c.id, c]));

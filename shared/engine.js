@@ -1637,6 +1637,12 @@ export class GameEngine {
     );
   }
 
+  isBaseScorched(base) {
+    return Boolean(
+      base && base.scorchedUntil !== undefined && this.time < base.scorchedUntil
+    );
+  }
+
   executeBaseContactEvent(ev) {
     const soldier = this.soldiers.get(ev.soldierId);
     const base = this.bases.get(ev.baseId);
@@ -1716,6 +1722,11 @@ export class GameEngine {
       // Enforce invariant: damaged base cannot retain upgradeProgress
       if (base.hp < base.maxHp) {
         base.upgradeProgress = 0;
+      }
+
+      // Card: SCORCHED_EARTH — during 3s post-capture window, no faction can capture this base even at 0 HP
+      if (this.isBaseScorched(base)) {
+        captured = false;
       }
 
       if (captured) {
@@ -1859,6 +1870,22 @@ export class GameEngine {
         this.eliminateFaction(oldOwnerId, newOwnerId);
       } else {
         this.updateFactionProduction(oldOwnerId);
+      }
+
+      // Card: SCORCHED_EARTH — for 3s after losing a base, no faction can capture it (10s per-base cooldown)
+      if (
+        oldOwnerId !== newOwnerId &&
+        oldFaction.cards.includes('SCORCHED_EARTH') &&
+        this.time - (base.lastScorchedEarthTime ?? -Infinity) >= GAME_CONFIG.SCORCHED_EARTH_COOLDOWN
+      ) {
+        base.lastScorchedEarthTime = this.time;
+        base.scorchedUntil = this.time + GAME_CONFIG.SCORCHED_EARTH_DURATION;
+        this.logEvent('CARD_SCORCHED_EARTH', {
+          factionId: oldOwnerId,
+          capturerId: newOwnerId,
+          baseId: base.id,
+          scorchedUntil: base.scorchedUntil,
+        });
       }
     }
 
@@ -2021,6 +2048,7 @@ export class GameEngine {
         upgradeCost: b.level < b.maxLevel ? GAME_CONFIG.LEVELS[b.level].upgradeCost : 0,
         effectiveRadius: Math.round(getBaseEffectiveRadius(b) * 100) / 100,
         isProducing: b.isProducing,
+        scorched: this.isBaseScorched(b),
       });
     }
 

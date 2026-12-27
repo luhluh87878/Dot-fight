@@ -250,13 +250,14 @@ test('Draft: locked picks cannot be changed afterwards and snapshot exposes rema
   assert.equal(e.getSnapshot().draftRemaining, 60);
 });
 
-test('Draft card descs are at most two sentences and catalog has 20 cards incl. the 4 new ones', () => {
-  assert.equal(CARD_CATALOG.length, 20);
+test('Draft card descs are at most two sentences and catalog has 21 cards incl. the new ones', () => {
+  assert.equal(CARD_CATALOG.length, 21);
   for (const id of [
     'HOME_MAX_LEVEL_PLUS_1',
     'HOME_MAX_LEVEL_PLUS_2',
     'FIRST_CAPTURE_MAX_LEVEL_PLUS_1',
     'ARCHER_CONVERSION',
+    'SCORCHED_EARTH',
   ]) {
     assert.ok(CARD_CATALOG.find((c) => c.id === id), id);
   }
@@ -668,4 +669,80 @@ test('AI Atomic Strategy Pool: A/B/C weighted selection, threat scoring, anti-su
   }
   assert.ok(e.time > 4.5, 'simulation advanced smoothly with AIController');
 });
+
+test('SCORCHED_EARTH: blocks any faction from capturing lost base for 3s even at 0 HP, with 10s per-base cooldown', () => {
+  const e = new GameEngine({
+    seed: 909,
+    enableCards: true,
+    openingShieldDuration: 0,
+    players: [
+      { id: 'A', isAI: false, cards: pad(['SCORCHED_EARTH']) },
+      { id: 'B', isAI: false, cards: pad(['SCORCHED_EARTH']) },
+      { id: 'C', isAI: false, cards: pad([]) },
+    ],
+    customMap: {
+      mapWidth: 1000,
+      mapHeight: 700,
+      bases: [
+        { id: 'BaseA1', x: 150, y: 350, ownerId: 'A', level: 1, maxLevel: 5 },
+        { id: 'Target', x: 500, y: 350, ownerId: 'A', level: 1, maxLevel: 5, hp: 1 },
+        { id: 'BaseB1', x: 850, y: 200, ownerId: 'B', level: 1, maxLevel: 5 },
+        { id: 'BaseC1', x: 850, y: 500, ownerId: 'C', level: 1, maxLevel: 5 },
+      ],
+    },
+  });
+
+  const target = e.bases.get('Target');
+
+  // 1. B captures Target from A (which has SCORCHED_EARTH) -> Target becomes B's at 0 HP and scorched for 3s
+  const capB = e.addSoldier({ factionId: 'B', x: target.x + 20, y: target.y });
+  e.issueCommand('B', [capB.id], { type: 'BASE', baseId: 'Target' });
+  run(e, 0.5);
+  assert.equal(target.ownerId, 'B');
+  assert.equal(target.hp, 0);
+  assert.equal(e.isBaseScorched(target), true);
+  assert.equal(e.getSnapshot().bases.find((b) => b.id === 'Target').scorched, true);
+
+  // 2. Within 3s, neither A nor C can capture Target even though HP is 0
+  const retryA = e.addSoldier({ factionId: 'A', x: target.x - 20, y: target.y });
+  e.issueCommand('A', [retryA.id], { type: 'BASE', baseId: 'Target' });
+  const retryC = e.addSoldier({ factionId: 'C', x: target.x + 20, y: target.y + 10 });
+  e.issueCommand('C', [retryC.id], { type: 'BASE', baseId: 'Target' });
+  run(e, 0.5);
+  assert.equal(target.ownerId, 'B', 'within 3s, neither A nor C can capture scorched 0-HP base');
+  assert.equal(target.hp, 0);
+
+  // 3. Advance past 3s -> scorched protection expires, C can now capture at 0 HP
+  // Since B also holds SCORCHED_EARTH, losing Target at t ~ 3.5s is STILL within 10s cooldown -> should NOT re-trigger!
+  run(e, 2.6);
+  assert.equal(e.isBaseScorched(target), false);
+  const cIds = [];
+  for (let i = 0; i < 6; i++) {
+    cIds.push(e.addSoldier({ factionId: 'C', x: target.x + 28, y: target.y - 10 + i * 4 }).id);
+  }
+  e.issueCommand('C', cIds, { type: 'BASE', baseId: 'Target' });
+  run(e, 0.8);
+  assert.equal(target.ownerId, 'C', 'after 3s expires, C captures Target');
+  assert.equal(e.isBaseScorched(target), false, 'within 10s per-base cooldown, SCORCHED_EARTH does not re-trigger');
+
+  // 4. Advance past 10s cooldown from first trigger (t > 10.5s), let A capture and then B capture from A -> triggers again!
+  e.time = 11.0;
+  const aIds2 = [];
+  for (let i = 0; i < 6; i++) {
+    aIds2.push(e.addSoldier({ factionId: 'A', x: target.x - 28, y: target.y - 10 + i * 4 }).id);
+  }
+  e.issueCommand('A', aIds2, { type: 'BASE', baseId: 'Target' });
+  run(e, 0.8);
+  assert.equal(target.ownerId, 'A');
+
+  const bIds2 = [];
+  for (let i = 0; i < 6; i++) {
+    bIds2.push(e.addSoldier({ factionId: 'B', x: target.x + 28, y: target.y - 10 + i * 4 }).id);
+  }
+  e.issueCommand('B', bIds2, { type: 'BASE', baseId: 'Target' });
+  run(e, 0.8);
+  assert.equal(target.ownerId, 'B');
+  assert.equal(e.isBaseScorched(target), true, 'after 10s cooldown, SCORCHED_EARTH triggers again');
+});
+
 

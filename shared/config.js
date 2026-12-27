@@ -34,6 +34,8 @@ export const GAME_CONFIG = {
   // Tower & Card constants
   CARD_INTERVAL: 60, // 60s interval cards
   CAPTURE_REWARD_COOLDOWN: 10, // per-base cooldown (seconds) to prevent 0-HP ping-pong infinite spawns
+  SCORCHED_EARTH_DURATION: 3.0, // seconds after capture during which no faction can capture the base
+  SCORCHED_EARTH_COOLDOWN: 10.0, // per-base cooldown (seconds) for SCORCHED_EARTH triggers
   BURST_SPEED_DURATION: 10,
   BURST_SPEED_MULTIPLIER: 4,
   PERMANENT_SPEED_MULTIPLIER: 2,
