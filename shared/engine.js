@@ -1668,11 +1668,11 @@ export class GameEngine {
 
     // Re-read base's LIVE ownership!
     if (base.ownerId !== soldier.factionId) {
-      // Opening 15s shield on all non-neutral bases: enemy soldiers die immediately on contact without dealing damage
-      if (this.isBaseShielded(base)) {
+      // Opening 15s shield or Scorched Earth lock: enemy soldiers die on contact without dealing damage or capturing
+      if (this.isBaseShielded(base) || this.isBaseScorched(base)) {
         this.destroySoldier(soldier);
         this.updateFactionProduction(soldier.factionId);
-        this.logEvent('BASE_SHIELD_BLOCK', {
+        this.logEvent(this.isBaseScorched(base) ? 'BASE_SCORCHED_BLOCK' : 'BASE_SHIELD_BLOCK', {
           soldierId: soldier.id,
           attacker: soldier.factionId,
           baseId: base.id,
@@ -1724,9 +1724,23 @@ export class GameEngine {
         base.upgradeProgress = 0;
       }
 
-      // Card: SCORCHED_EARTH — during 3s post-capture window, no faction can capture this base even at 0 HP
-      if (this.isBaseScorched(base)) {
-        captured = false;
+      // Card: SCORCHED_EARTH — when an owned base hits 0 HP, keep original ownership for 3s (10s per-base cooldown)
+      if (captured && prevOwnerId && this.factions.has(prevOwnerId)) {
+        const ownerFaction = this.factions.get(prevOwnerId);
+        if (
+          ownerFaction.cards.includes('SCORCHED_EARTH') &&
+          this.time - (base.lastScorchedEarthTime ?? -Infinity) >= GAME_CONFIG.SCORCHED_EARTH_COOLDOWN
+        ) {
+          captured = false;
+          base.lastScorchedEarthTime = this.time;
+          base.scorchedUntil = this.time + GAME_CONFIG.SCORCHED_EARTH_DURATION;
+          this.logEvent('CARD_SCORCHED_EARTH', {
+            factionId: prevOwnerId,
+            attacker: soldier.factionId,
+            baseId: base.id,
+            scorchedUntil: base.scorchedUntil,
+          });
+        }
       }
 
       if (captured) {
@@ -1751,6 +1765,21 @@ export class GameEngine {
       const isExplicitTarget =
         soldier.command.type === 'MOVE_TO_BASE' && soldier.command.targetBaseId === base.id;
       if (!isExplicitTarget) {
+        return;
+      }
+
+      // Scorched Earth: even friendly faction cannot repair or upgrade this base for 3s
+      if (this.isBaseScorched(base)) {
+        soldier.command = { type: 'NONE' };
+        soldier.autoTarget = null;
+        soldier.state = 'IDLE';
+        this.assignSoldierToBaseGarrison(soldier, base);
+        this.logEvent('BASE_SCORCHED_BLOCK', {
+          soldierId: soldier.id,
+          factionId: soldier.factionId,
+          baseId: base.id,
+          ownerId: base.ownerId,
+        });
         return;
       }
 
@@ -1870,22 +1899,6 @@ export class GameEngine {
         this.eliminateFaction(oldOwnerId, newOwnerId);
       } else {
         this.updateFactionProduction(oldOwnerId);
-      }
-
-      // Card: SCORCHED_EARTH — for 3s after losing a base, no faction can capture it (10s per-base cooldown)
-      if (
-        oldOwnerId !== newOwnerId &&
-        oldFaction.cards.includes('SCORCHED_EARTH') &&
-        this.time - (base.lastScorchedEarthTime ?? -Infinity) >= GAME_CONFIG.SCORCHED_EARTH_COOLDOWN
-      ) {
-        base.lastScorchedEarthTime = this.time;
-        base.scorchedUntil = this.time + GAME_CONFIG.SCORCHED_EARTH_DURATION;
-        this.logEvent('CARD_SCORCHED_EARTH', {
-          factionId: oldOwnerId,
-          capturerId: newOwnerId,
-          baseId: base.id,
-          scorchedUntil: base.scorchedUntil,
-        });
       }
     }
 

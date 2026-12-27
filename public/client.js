@@ -87,6 +87,12 @@ const state = {
     startY: 0,
   },
 
+  autoAttack: {
+    enabled: false,
+    targetBaseId: null,
+    lastDispatchAt: 0,
+  },
+
   // Multi-touch pinch/pan tracking
   activeTouches: new Map(), // pointerId -> { x, y }
   pinchPrevDist: null,
@@ -1105,6 +1111,7 @@ function returnToMainMenu(notifyServer = true) {
   document.getElementById('notice-feed')?.replaceChildren();
   state.modalDismissedForGameOver = false;
   state.selectedIds.clear();
+  stopAutoAttack();
   state.renderSoldiers.clear();
   state.draftSelection.clear();
   state.shockwaveVisuals = [];
@@ -1197,10 +1204,12 @@ function ingestSnapshot(snap, snapPositionsImmediately = false) {
 
   processNotices(snap);
   updateHud();
+  runAutoAttackTick(false);
 
   // Check active match elimination / victory modal
   const myFaction = state.factionMap.get(state.myFactionId);
   if (snap.gameOver && !state.modalDismissedForGameOver && modalBackdrop.classList.contains('hidden')) {
+    stopAutoAttack();
     state.modalDismissedForGameOver = true;
     clearSavedSession();
     const winner = state.factionMap.get(snap.winnerFactionId);
@@ -3176,6 +3185,119 @@ panModeBtn.addEventListener('click', () => {
   panModeBtn.classList.toggle('active', state.panToolActive);
   panModeBtn.textContent = state.panToolActive ? '模式：平移' : '模式：框選';
   canvas.classList.toggle('panning', state.panToolActive);
+});
+
+const autoAttackBtn = document.getElementById('btn-auto-attack');
+
+function updateAutoAttackButton() {
+  if (!autoAttackBtn) return;
+  autoAttackBtn.classList.toggle('active', state.autoAttack.enabled);
+  if (!state.autoAttack.enabled) {
+    autoAttackBtn.textContent = '自動攻擊：關';
+    return;
+  }
+  const target = state.snapshot?.bases?.find((b) => b.id === state.autoAttack.targetBaseId);
+  autoAttackBtn.textContent = target?.ownerId
+    ? `自動攻擊：開 (→ ${target.ownerId})`
+    : '自動攻擊：開';
+}
+
+function pickRandomEnemyBase(excludeBaseId = null) {
+  const bases = state.snapshot?.bases || [];
+  const enemies = bases.filter((b) => b.ownerId && b.ownerId !== state.myFactionId);
+  if (enemies.length === 0) return null;
+  const pool =
+    excludeBaseId && enemies.length > 1
+      ? enemies.filter((b) => b.id !== excludeBaseId)
+      : enemies;
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+function stopAutoAttack() {
+  state.autoAttack.enabled = false;
+  state.autoAttack.targetBaseId = null;
+  state.autoAttack.lastDispatchAt = 0;
+  updateAutoAttackButton();
+}
+
+function runAutoAttackTick(forceDispatch = false) {
+  if (!state.autoAttack.enabled) return;
+  if (!state.snapshot || state.snapshot.phase !== 'PLAYING' || state.snapshot.gameOver) {
+    if (state.snapshot?.gameOver) stopAutoAttack();
+    return;
+  }
+  const myFaction = state.factionMap.get(state.myFactionId);
+  if (!myFaction || myFaction.eliminated || !myFaction.online) {
+    stopAutoAttack();
+    return;
+  }
+
+  let targetBase = state.snapshot.bases.find((b) => b.id === state.autoAttack.targetBaseId);
+  if (!targetBase || !targetBase.ownerId || targetBase.ownerId === state.myFactionId) {
+    targetBase = pickRandomEnemyBase(state.autoAttack.targetBaseId);
+    if (!targetBase) {
+      stopAutoAttack();
+      return;
+    }
+    state.autoAttack.targetBaseId = targetBase.id;
+    forceDispatch = true;
+    updateAutoAttackButton();
+  }
+
+  const now = performance.now();
+  if (!forceDispatch && now - state.autoAttack.lastDispatchAt < 5000) return;
+  state.autoAttack.lastDispatchAt = now;
+
+  const soldierIds = [];
+  for (const [id, rs] of state.renderSoldiers.entries()) {
+    if (rs.factionId === state.myFactionId && rs.stateCode !== 3) {
+      soldierIds.push(id);
+    }
+  }
+  if (soldierIds.length > 0) {
+    sendWs({
+      type: 'ISSUE_COMMAND',
+      factionId: state.myFactionId,
+      soldierIds,
+      target: { type: 'BASE', baseId: targetBase.id },
+    });
+    state.orderPulses.push({
+      x: targetBase.x,
+      y: targetBase.y,
+      radius: 10,
+      maxRadius: (targetBase.effectiveRadius || 28) + 22,
+      color: myFaction.color,
+      alpha: 0.75,
+    });
+  }
+}
+
+autoAttackBtn?.addEventListener('click', () => {
+  if (state.autoAttack.enabled) {
+    stopAutoAttack();
+    showToast('已停止自動攻擊');
+    return;
+  }
+  if (!state.snapshot || state.snapshot.phase !== 'PLAYING' || state.snapshot.gameOver) {
+    showToast('目前無法開啟自動攻擊');
+    return;
+  }
+  const myFaction = state.factionMap.get(state.myFactionId);
+  if (!myFaction || myFaction.eliminated) {
+    showToast('目前無法開啟自動攻擊');
+    return;
+  }
+  const target = pickRandomEnemyBase(null);
+  if (!target) {
+    showToast('目前沒有可攻擊的敵方據點');
+    return;
+  }
+  state.autoAttack.enabled = true;
+  state.autoAttack.targetBaseId = target.id;
+  state.autoAttack.lastDispatchAt = 0;
+  updateAutoAttackButton();
+  runAutoAttackTick(true);
+  showToast(`自動攻擊已開啟，隨機鎖定敵方 ${target.ownerId} 據點`);
 });
 
 document.getElementById('btn-fit-map').addEventListener('click', () => {

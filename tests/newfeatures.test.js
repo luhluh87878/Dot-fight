@@ -670,7 +670,7 @@ test('AI Atomic Strategy Pool: A/B/C weighted selection, threat scoring, anti-su
   assert.ok(e.time > 4.5, 'simulation advanced smoothly with AIController');
 });
 
-test('SCORCHED_EARTH: blocks any faction from capturing lost base for 3s even at 0 HP, with 10s per-base cooldown', () => {
+test('SCORCHED_EARTH: keeps original owner at 0 HP for 3s, blocks all heal/attack, with 10s per-base cooldown', () => {
   const e = new GameEngine({
     seed: 909,
     enableCards: true,
@@ -694,26 +694,27 @@ test('SCORCHED_EARTH: blocks any faction from capturing lost base for 3s even at
 
   const target = e.bases.get('Target');
 
-  // 1. B captures Target from A (which has SCORCHED_EARTH) -> Target becomes B's at 0 HP and scorched for 3s
-  const capB = e.addSoldier({ factionId: 'B', x: target.x + 20, y: target.y });
-  e.issueCommand('B', [capB.id], { type: 'BASE', baseId: 'Target' });
+  // 1. B reduces Target (owned by A with SCORCHED_EARTH) to 0 HP -> Target STAYS owned by A at 0 HP and scorched for 3s
+  const hitB = e.addSoldier({ factionId: 'B', x: target.x + 20, y: target.y });
+  e.issueCommand('B', [hitB.id], { type: 'BASE', baseId: 'Target' });
   run(e, 0.5);
-  assert.equal(target.ownerId, 'B');
+  assert.equal(target.ownerId, 'A', 'Target stays owned by original faction A');
   assert.equal(target.hp, 0);
   assert.equal(e.isBaseScorched(target), true);
   assert.equal(e.getSnapshot().bases.find((b) => b.id === 'Target').scorched, true);
 
-  // 2. Within 3s, neither A nor C can capture Target even though HP is 0
-  const retryA = e.addSoldier({ factionId: 'A', x: target.x - 20, y: target.y });
-  e.issueCommand('A', [retryA.id], { type: 'BASE', baseId: 'Target' });
+  // 2. Within 3s, A cannot heal Target, and neither B nor C can capture it
+  const healA = e.addSoldier({ factionId: 'A', x: target.x - 20, y: target.y });
+  e.issueCommand('A', [healA.id], { type: 'BASE', baseId: 'Target' });
+  const retryB = e.addSoldier({ factionId: 'B', x: target.x + 20, y: target.y });
+  e.issueCommand('B', [retryB.id], { type: 'BASE', baseId: 'Target' });
   const retryC = e.addSoldier({ factionId: 'C', x: target.x + 20, y: target.y + 10 });
   e.issueCommand('C', [retryC.id], { type: 'BASE', baseId: 'Target' });
   run(e, 0.5);
-  assert.equal(target.ownerId, 'B', 'within 3s, neither A nor C can capture scorched 0-HP base');
-  assert.equal(target.hp, 0);
+  assert.equal(target.ownerId, 'A', 'within 3s, ownership cannot change');
+  assert.equal(target.hp, 0, 'within 3s, even owner A cannot heal Target');
 
-  // 3. Advance past 3s -> scorched protection expires, C can now capture at 0 HP
-  // Since B also holds SCORCHED_EARTH, losing Target at t ~ 3.5s is STILL within 10s cooldown -> should NOT re-trigger!
+  // 3. Advance past 3s -> scorched lock expires, C can now capture at 0 HP
   run(e, 2.6);
   assert.equal(e.isBaseScorched(target), false);
   const cIds = [];
@@ -723,26 +724,34 @@ test('SCORCHED_EARTH: blocks any faction from capturing lost base for 3s even at
   e.issueCommand('C', cIds, { type: 'BASE', baseId: 'Target' });
   run(e, 0.8);
   assert.equal(target.ownerId, 'C', 'after 3s expires, C captures Target');
-  assert.equal(e.isBaseScorched(target), false, 'within 10s per-base cooldown, SCORCHED_EARTH does not re-trigger');
 
-  // 4. Advance past 10s cooldown from first trigger (t > 10.5s), let A capture and then B capture from A -> triggers again!
-  e.time = 11.0;
-  const aIds2 = [];
+  // 4. Within 10s cooldown from first trigger (t ~ 4.4s), B captures from C, then A reduces B's 1-HP Target to 0 -> cooldown blocks SCORCHED_EARTH
+  const bIds1 = [];
   for (let i = 0; i < 6; i++) {
-    aIds2.push(e.addSoldier({ factionId: 'A', x: target.x - 28, y: target.y - 10 + i * 4 }).id);
+    bIds1.push(e.addSoldier({ factionId: 'B', x: target.x + 28, y: target.y - 10 + i * 4 }).id);
   }
-  e.issueCommand('A', aIds2, { type: 'BASE', baseId: 'Target' });
-  run(e, 0.8);
-  assert.equal(target.ownerId, 'A');
-
-  const bIds2 = [];
-  for (let i = 0; i < 6; i++) {
-    bIds2.push(e.addSoldier({ factionId: 'B', x: target.x + 28, y: target.y - 10 + i * 4 }).id);
-  }
-  e.issueCommand('B', bIds2, { type: 'BASE', baseId: 'Target' });
+  e.issueCommand('B', bIds1, { type: 'BASE', baseId: 'Target' });
   run(e, 0.8);
   assert.equal(target.ownerId, 'B');
-  assert.equal(e.isBaseScorched(target), true, 'after 10s cooldown, SCORCHED_EARTH triggers again');
+
+  const aIds1 = [];
+  for (let i = 0; i < 6; i++) {
+    aIds1.push(e.addSoldier({ factionId: 'A', x: target.x - 28, y: target.y - 10 + i * 4 }).id);
+  }
+  e.issueCommand('A', aIds1, { type: 'BASE', baseId: 'Target' });
+  run(e, 0.8);
+  assert.equal(target.ownerId, 'A', 'within 10s cooldown, SCORCHED_EARTH does not block capture');
+  assert.equal(e.isBaseScorched(target), false);
+
+  // 5. After 10s cooldown (t > 11s), B hits A's 1-HP Target -> SCORCHED_EARTH triggers again and keeps A as owner!
+  e.time = 11.5;
+  target.hp = 1;
+  const hitB2 = e.addSoldier({ factionId: 'B', x: target.x + 20, y: target.y });
+  e.issueCommand('B', [hitB2.id], { type: 'BASE', baseId: 'Target' });
+  run(e, 0.5);
+  assert.equal(target.ownerId, 'A', 'after 10s cooldown, SCORCHED_EARTH triggers again and keeps owner A');
+  assert.equal(target.hp, 0);
+  assert.equal(e.isBaseScorched(target), true);
 });
 
 
