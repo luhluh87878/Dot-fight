@@ -125,7 +125,7 @@ export const CARD_CATALOG = [
     id: 'ARCHER_CONVERSION',
     name: '弓兵轉化',
     category: '士兵',
-    triggerLabel: '每秒轉化 1 名',
+    triggerLabel: '每 0.5 秒轉化 1 名',
     weight: 9,
     desc: '每 0.5 秒自動將一名己方普通士兵轉化為可遠程射擊的弓兵。適合在陣地戰與推進時在碰撞前先削弱敵軍。',
     detailDesc:
