@@ -3347,10 +3347,6 @@ document.getElementById('btn-sim-disconnect').addEventListener('click', () => {
   sendWs({ type: 'SIMULATE_DISCONNECT' });
 });
 
-document.getElementById('btn-leave-match').addEventListener('click', () => {
-  returnToMainMenu(true);
-});
-
 document.getElementById('btn-reopen-results')?.addEventListener('click', () => {
   if (!state.snapshot?.gameOver) return;
   state.modalDismissedForGameOver = false;
