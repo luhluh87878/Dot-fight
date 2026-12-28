@@ -534,8 +534,32 @@ const CLIENT_ID =
     : `cid_${Math.random().toString(36).slice(2)}_${Date.now().toString(36)}`;
 
 let eventSource = null;
+let wsConn = null;
+let wsFailedFallback = false;
+const wsPendingQueue = [];
 
-function ensureStreamConnected() {
+function getWsUrl() {
+  const base = API_BASE ? new URL(API_BASE) : new URL(window.location.origin);
+  base.protocol = base.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${base.origin}/?clientId=${encodeURIComponent(CLIENT_ID)}`;
+}
+
+async function postRpcFallback(enrichedPayload) {
+  try {
+    const res = await fetch(`${API_BASE}/api/rpc`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientId: CLIENT_ID, payload: enrichedPayload }),
+    });
+    if (!res.ok) {
+      showToast('伺服器請求失敗，請稍後再試');
+    }
+  } catch {
+    showToast('網路連線異常，正在嘗試重新連接伺服器');
+  }
+}
+
+function ensureSseFallback() {
   if (eventSource && eventSource.readyState !== EventSource.CLOSED) {
     return;
   }
@@ -562,7 +586,89 @@ function ensureStreamConnected() {
   });
 }
 
+function ensureStreamConnected() {
+  if (wsFailedFallback || typeof WebSocket === 'undefined') {
+    ensureSseFallback();
+    return;
+  }
+  if (
+    wsConn &&
+    (wsConn.readyState === WebSocket.OPEN || wsConn.readyState === WebSocket.CONNECTING)
+  ) {
+    return;
+  }
+
+  let opened = false;
+  const ws = new WebSocket(getWsUrl());
+  wsConn = ws;
+
+  ws.addEventListener('open', () => {
+    if (wsConn !== ws) return;
+    opened = true;
+    state.connected = true;
+    if (eventSource) {
+      eventSource.close();
+      eventSource = null;
+    }
+    while (wsPendingQueue.length > 0 && ws.readyState === WebSocket.OPEN) {
+      ws.send(wsPendingQueue.shift());
+    }
+  });
+
+  ws.addEventListener('message', (ev) => {
+    let msg;
+    try {
+      msg = JSON.parse(ev.data);
+    } catch {
+      return;
+    }
+    handleServerMessage(msg);
+  });
+
+  ws.addEventListener('error', () => {
+    if (!opened && wsConn === ws) {
+      wsFailedFallback = true;
+      wsConn = null;
+      ensureSseFallback();
+      while (wsPendingQueue.length > 0) {
+        try {
+          postRpcFallback(JSON.parse(wsPendingQueue.shift()));
+        } catch {
+          // ignore
+        }
+      }
+    }
+  });
+
+  ws.addEventListener('close', () => {
+    if (wsConn === ws) {
+      wsConn = null;
+      state.connected = false;
+      if (!opened) {
+        wsFailedFallback = true;
+        ensureSseFallback();
+        while (wsPendingQueue.length > 0) {
+          try {
+            postRpcFallback(JSON.parse(wsPendingQueue.shift()));
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+  });
+}
+
 function closeRemoteStream() {
+  if (wsConn) {
+    try {
+      wsConn.close();
+    } catch {
+      // ignore
+    }
+    wsConn = null;
+  }
+  wsPendingQueue.length = 0;
   if (eventSource) {
     eventSource.close();
     eventSource = null;
@@ -595,20 +701,19 @@ async function sendWs(payload) {
   }
 
   ensureStreamConnected();
-  try {
-    const token = localStorage.getItem(AUTH_STORAGE_KEY) || '';
-    const enrichedPayload = token ? { ...payload, sessionToken: token } : payload;
-    const res = await fetch(`${API_BASE}/api/rpc`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ clientId: CLIENT_ID, payload: enrichedPayload }),
-    });
-    if (!res.ok) {
-      showToast('伺服器請求失敗，請稍後再試');
-    }
-  } catch {
-    showToast('網路連線異常，正在嘗試重新連接伺服器');
+  const token = localStorage.getItem(AUTH_STORAGE_KEY) || '';
+  const enrichedPayload = token ? { ...payload, sessionToken: token } : payload;
+
+  if (wsConn && wsConn.readyState === WebSocket.OPEN) {
+    wsConn.send(JSON.stringify(enrichedPayload));
+    return;
   }
+  if (wsConn && wsConn.readyState === WebSocket.CONNECTING) {
+    wsPendingQueue.push(JSON.stringify(enrichedPayload));
+    return;
+  }
+
+  await postRpcFallback(enrichedPayload);
 }
 
 const AUTH_STORAGE_KEY = 'dot_rts_google_session_v1';
@@ -1161,28 +1266,51 @@ function ingestSnapshot(snap, snapPositionsImmediately = false) {
     }
   }
 
-  // Reconcile smooth soldier interpolation state
-  liveSoldierIdsScratch.clear();
-  for (const tuple of snap.soldiers) {
-    const [id, factionId, x, y, stateCode, archerFlag] = tuple;
-    const isArcher = archerFlag === 1 || archerFlag === true;
-    liveSoldierIdsScratch.add(id);
-    const existing = state.renderSoldiers.get(id);
-    if (!existing || snapPositionsImmediately) {
-      state.renderSoldiers.set(id, { x, y, tx: x, ty: y, factionId, stateCode, isArcher });
-    } else {
-      existing.isArcher = isArcher;
-      existing.tx = x;
-      existing.ty = y;
-      existing.factionId = factionId;
-      existing.stateCode = stateCode;
+  // Reconcile smooth soldier interpolation state (supports both full and delta snapshots)
+  if (Array.isArray(snap.soldiers)) {
+    liveSoldierIdsScratch.clear();
+    for (const tuple of snap.soldiers) {
+      const [id, factionId, x, y, stateCode, archerFlag] = tuple;
+      const isArcher = archerFlag === 1 || archerFlag === true;
+      liveSoldierIdsScratch.add(id);
+      const existing = state.renderSoldiers.get(id);
+      if (!existing || snapPositionsImmediately) {
+        state.renderSoldiers.set(id, { x, y, tx: x, ty: y, factionId, stateCode, isArcher });
+      } else {
+        existing.isArcher = isArcher;
+        existing.tx = x;
+        existing.ty = y;
+        existing.factionId = factionId;
+        existing.stateCode = stateCode;
+      }
     }
-  }
 
-  for (const oldId of state.renderSoldiers.keys()) {
-    if (!liveSoldierIdsScratch.has(oldId)) {
-      state.renderSoldiers.delete(oldId);
-      state.selectedIds.delete(oldId);
+    for (const oldId of state.renderSoldiers.keys()) {
+      if (!liveSoldierIdsScratch.has(oldId)) {
+        state.renderSoldiers.delete(oldId);
+        state.selectedIds.delete(oldId);
+      }
+    }
+  } else if (Array.isArray(snap.soldiersDelta)) {
+    if (Array.isArray(snap.removedSoldiers)) {
+      for (const remId of snap.removedSoldiers) {
+        state.renderSoldiers.delete(remId);
+        state.selectedIds.delete(remId);
+      }
+    }
+    for (const tuple of snap.soldiersDelta) {
+      const [id, factionId, x, y, stateCode, archerFlag] = tuple;
+      const isArcher = archerFlag === 1 || archerFlag === true;
+      const existing = state.renderSoldiers.get(id);
+      if (!existing || snapPositionsImmediately) {
+        state.renderSoldiers.set(id, { x, y, tx: x, ty: y, factionId, stateCode, isArcher });
+      } else {
+        existing.isArcher = isArcher;
+        existing.tx = x;
+        existing.ty = y;
+        existing.factionId = factionId;
+        existing.stateCode = stateCode;
+      }
     }
   }
 

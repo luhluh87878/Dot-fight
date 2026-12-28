@@ -278,6 +278,9 @@ class Room {
     this.hostFactionId = 'A';
     this.createdAt = Date.now();
     this.lastActiveAt = Date.now();
+    this.lastSoldierState = new Map();
+    this.snapCounter = 0;
+    this.forceFullSnapshot = true;
 
     this.slots = []; // Array of { factionId, index, color, isAI, token, conn, connected }
     for (let i = 0; i < this.maxPlayers; i++) {
@@ -334,8 +337,60 @@ class Room {
       }
     }
     for (const conn of recipients) {
-      conn.sendRawString(raw, isSnapshot);
+      const sent = conn.sendRawString(raw, isSnapshot);
+      if (isSnapshot && !sent) {
+        this.forceFullSnapshot = true;
+      }
     }
+  }
+
+  getDeltaSnapshotPayload() {
+    const snap = this.engine.getSnapshot();
+    const isFull = this.forceFullSnapshot || this.snapCounter % 45 === 0;
+    this.snapCounter++;
+
+    if (isFull) {
+      this.forceFullSnapshot = false;
+      this.lastSoldierState.clear();
+      for (let i = 0; i < snap.soldiers.length; i++) {
+        const s = snap.soldiers[i];
+        this.lastSoldierState.set(s[0], s);
+      }
+      return { type: 'SNAPSHOT', snapshot: snap };
+    }
+
+    const currentIds = new Set();
+    const changed = [];
+    for (let i = 0; i < snap.soldiers.length; i++) {
+      const s = snap.soldiers[i];
+      const id = s[0];
+      currentIds.add(id);
+      const prev = this.lastSoldierState.get(id);
+      if (
+        !prev ||
+        Math.abs(s[2] - prev[2]) > 0.2 ||
+        Math.abs(s[3] - prev[3]) > 0.2 ||
+        s[4] !== prev[4] ||
+        s[5] !== prev[5] ||
+        s[1] !== prev[1]
+      ) {
+        changed.push(s);
+        this.lastSoldierState.set(id, s);
+      }
+    }
+
+    const removed = [];
+    for (const oldId of this.lastSoldierState.keys()) {
+      if (!currentIds.has(oldId)) {
+        removed.push(oldId);
+        this.lastSoldierState.delete(oldId);
+      }
+    }
+
+    delete snap.soldiers;
+    snap.soldiersDelta = changed;
+    snap.removedSoldiers = removed;
+    return { type: 'SNAPSHOT', snapshot: snap };
   }
 
   startMatch() {
@@ -476,13 +531,7 @@ class Room {
 
     this.snapInterval = setInterval(() => {
       if (!this.engine || this.engine.phase === 'CARD_DRAFT') return;
-      this.broadcast(
-        {
-          type: 'SNAPSHOT',
-          snapshot: this.engine.getSnapshot(),
-        },
-        true
-      );
+      this.broadcast(this.getDeltaSnapshotPayload(), true);
     }, Math.round(1000 / GAME_CONFIG.SNAPSHOT_RATE));
   }
 
@@ -1479,10 +1528,19 @@ const server = http.createServer((req, res) => {
   serveStaticFile(res, PUBLIC_DIR, relPublic);
 });
 
-// Direct WebSocket support remains available alongside SSE+RPC
-const wss = new WebSocketServer({ server });
-wss.on('connection', (ws) => {
-  const cid = `ws_${crypto.randomBytes(10).toString('hex')}`;
+// Direct WebSocket support (primary low-latency transport; SSE+RPC remains as fallback)
+const wss = new WebSocketServer({ server, perMessageDeflate: false });
+wss.on('connection', (ws, req) => {
+  let cid = '';
+  try {
+    const parsedUrl = new URL(req.url || '/', 'http://localhost');
+    cid = String(parsedUrl.searchParams.get('clientId') || '').trim();
+  } catch {
+    cid = '';
+  }
+  if (!cid) {
+    cid = `ws_${crypto.randomBytes(10).toString('hex')}`;
+  }
   const conn = getOrCreateConnection(cid);
   conn.attachWs(ws);
 
@@ -1497,8 +1555,10 @@ wss.on('connection', (ws) => {
   ws.on('close', () => {
     if (conn.ws === ws) {
       conn.ws = null;
-      detachConnectionFromCurrentRoom(conn, true);
-      connections.delete(cid);
+      if (!conn.isOpen()) {
+        detachConnectionFromCurrentRoom(conn, true);
+        connections.delete(cid);
+      }
     }
   });
 });
