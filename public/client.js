@@ -328,7 +328,9 @@ const localHost = {
     }
   },
 
-  start({ mode, maxPlayers, sandboxAi }) {
+  start(payload) {
+    const { mode, maxPlayers, sandboxAi } = payload;
+    this.lastPayload = { ...payload };
     this.stop();
     const count = Math.max(2, Math.min(40, Number(maxPlayers) || 4));
     this.active = true;
@@ -1014,6 +1016,15 @@ window.addEventListener('pagehide', () => {
 function handleServerMessage(msg) {
   switch (msg.type) {
     case 'ROOM_JOINED': {
+      hideModal();
+      stopAutoAttack();
+      document.getElementById('gameover-banner')?.classList.add('hidden');
+      document.getElementById('notice-feed')?.replaceChildren();
+      lastNoticeId = null;
+      state.selectedIds.clear();
+      state.renderSoldiers.clear();
+      state.draftSelection.clear();
+      state.snapshot = null;
       state.roomId = msg.roomId;
       state.myFactionId = msg.factionId;
       state.reconnectToken = msg.reconnectToken;
@@ -1021,6 +1032,9 @@ function handleServerMessage(msg) {
       lastLobbyState = msg.lobby;
       saveSession(msg.roomId, msg.factionId, msg.reconnectToken, state.mode);
       renderLobby(msg.lobby);
+      hudLayer.classList.add('hidden');
+      draftOverlay.classList.add('hidden');
+      menuOverlay.classList.remove('hidden');
       menuSetupView.classList.add('hidden');
       lobbyWaitingView.classList.remove('hidden');
       break;
@@ -1029,6 +1043,17 @@ function handleServerMessage(msg) {
     case 'LOBBY_UPDATED': {
       lastLobbyState = msg.lobby;
       renderLobby(msg.lobby);
+      break;
+    }
+
+    case 'REMATCH_AVAILABLE': {
+      if (msg.factionId) state.myFactionId = msg.factionId;
+      if (msg.reconnectToken) state.reconnectToken = msg.reconnectToken;
+      if (msg.lobby) lastLobbyState = msg.lobby;
+      if (state.roomId && state.myFactionId && state.reconnectToken) {
+        saveSession(state.roomId, state.myFactionId, state.reconnectToken, state.mode);
+      }
+      showToast(`${msg.starterName || '房內玩家'} 已開啟下一場準備，點擊「再比一場」即可回到同房間`);
       break;
     }
 
@@ -1093,9 +1118,16 @@ function handleServerMessage(msg) {
       state.sandboxClearActive = false;
       canvas.classList.remove('drop-mode');
       state.selectedIds.clear();
+      stopAutoAttack();
       state.renderSoldiers.clear();
+      state.shockwaveVisuals = [];
+      state.orderPulses = [];
+      state.draftSelection.clear();
       state.camera.initialized = false;
       state.modalDismissedForGameOver = false;
+      document.getElementById('gameover-banner')?.classList.add('hidden');
+      document.getElementById('notice-feed')?.replaceChildren();
+      lastNoticeId = null;
 
       if (state.mode !== 'SANDBOX') {
         saveSession(state.roomId, state.myFactionId, state.reconnectToken, state.mode);
@@ -3518,6 +3550,18 @@ document.getElementById('btn-copy-reconnect').addEventListener('click', async ()
 
 document.getElementById('btn-sim-disconnect').addEventListener('click', () => {
   sendWs({ type: 'SIMULATE_DISCONNECT' });
+});
+
+function requestRematch() {
+  if (localHost.active && localHost.lastPayload) {
+    localHost.start(localHost.lastPayload);
+    return;
+  }
+  sendWs({ type: 'REMATCH_ROOM' });
+}
+
+document.getElementById('btn-banner-rematch')?.addEventListener('click', () => {
+  requestRematch();
 });
 
 document.getElementById('btn-reopen-results')?.addEventListener('click', () => {

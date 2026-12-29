@@ -496,6 +496,61 @@ class Room {
     }, Math.round(1000 / GAME_CONFIG.SNAPSHOT_RATE));
   }
 
+  resetToLobby() {
+    this.stopLoops();
+    this.engine = null;
+    this.aiController = null;
+    this.lastSoldierState.clear();
+    this.snapCounter = 0;
+    this.forceFullSnapshot = true;
+    this.status = 'LOBBY';
+    this.seed = crypto.randomInt(1, 0x7fffffff);
+    this.lastActiveAt = Date.now();
+
+    const prevHostConn = this.slots.find((s) => s.factionId === this.hostFactionId)?.conn || null;
+    const connectedHumans = this.slots.filter((s) => !s.isAI && s.conn && s.conn.isOpen());
+    const totalSlots = Math.max(this.maxPlayers, connectedHumans.length);
+    const nextSlots = [];
+
+    for (let i = 0; i < totalSlots; i++) {
+      const factionId = indexToFactionCode(i);
+      const token = generateToken(factionId);
+      const human = connectedHumans[i] || null;
+      if (human) {
+        human.conn.roomId = this.id;
+        human.conn.factionId = factionId;
+        nextSlots.push({
+          factionId,
+          index: i,
+          color: getFactionColor(i),
+          isAI: false,
+          token,
+          conn: human.conn,
+          connected: true,
+          userId: human.userId || human.conn.userId || null,
+        });
+      } else {
+        nextSlots.push({
+          factionId,
+          index: i,
+          color: getFactionColor(i),
+          isAI: false,
+          token,
+          conn: null,
+          connected: false,
+          userId: null,
+        });
+      }
+    }
+
+    this.slots = nextSlots;
+    const hostSlot =
+      (prevHostConn && this.slots.find((s) => s.conn === prevHostConn)) ||
+      this.slots.find((s) => s.connected) ||
+      this.slots[0];
+    this.hostFactionId = hostSlot ? hostSlot.factionId : 'A';
+  }
+
   /**
    * Immediately closes an unfinished match (all humans left). The room is removed, so nobody can re-enter.
    * No statistics are recorded for matches that were abandoned.
@@ -748,6 +803,54 @@ function handleClientMessage(conn, msg) {
         return;
       }
       room.startMatch();
+      break;
+    }
+
+    case 'REMATCH_ROOM': {
+      const room = rooms.get(conn.roomId);
+      if (!room) {
+        conn.send({ type: 'ERROR', message: '房間已關閉，請重新建立房間。' });
+        return;
+      }
+      if (room.status === 'FINISHED') {
+        room.resetToLobby();
+        const lobby = room.getLobbyState();
+        const mySlot = room.slots.find((s) => s.conn === conn);
+        if (mySlot) {
+          conn.send({
+            type: 'ROOM_JOINED',
+            roomId: room.id,
+            factionId: mySlot.factionId,
+            reconnectToken: mySlot.token,
+            lobby,
+          });
+        }
+        const starterName = conn.userId ? userStore.getDisplayName(conn.userId) : '房內玩家';
+        for (const s of room.slots) {
+          if (s.conn && s.conn !== conn && s.conn.isOpen()) {
+            s.conn.send({
+              type: 'REMATCH_AVAILABLE',
+              roomId: room.id,
+              factionId: s.factionId,
+              reconnectToken: s.token,
+              lobby,
+              starterName,
+            });
+          }
+        }
+      } else if (room.status === 'LOBBY') {
+        const mySlot = room.slots.find((s) => s.conn === conn);
+        if (mySlot) {
+          conn.send({
+            type: 'ROOM_JOINED',
+            roomId: room.id,
+            factionId: mySlot.factionId,
+            reconnectToken: mySlot.token,
+            lobby: room.getLobbyState(),
+          });
+          room.broadcast({ type: 'LOBBY_UPDATED', lobby: room.getLobbyState() });
+        }
+      }
       break;
     }
 
