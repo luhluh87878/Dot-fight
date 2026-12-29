@@ -345,52 +345,13 @@ class Room {
   }
 
   getDeltaSnapshotPayload() {
-    const snap = this.engine.getSnapshot();
     const isFull = this.forceFullSnapshot || this.snapCounter % 45 === 0;
     this.snapCounter++;
-
-    if (isFull) {
-      this.forceFullSnapshot = false;
-      this.lastSoldierState.clear();
-      for (let i = 0; i < snap.soldiers.length; i++) {
-        const s = snap.soldiers[i];
-        this.lastSoldierState.set(s[0], s);
-      }
-      return { type: 'SNAPSHOT', snapshot: snap };
-    }
-
-    const currentIds = new Set();
-    const changed = [];
-    for (let i = 0; i < snap.soldiers.length; i++) {
-      const s = snap.soldiers[i];
-      const id = s[0];
-      currentIds.add(id);
-      const prev = this.lastSoldierState.get(id);
-      if (
-        !prev ||
-        Math.abs(s[2] - prev[2]) > 0.2 ||
-        Math.abs(s[3] - prev[3]) > 0.2 ||
-        s[4] !== prev[4] ||
-        s[5] !== prev[5] ||
-        s[1] !== prev[1]
-      ) {
-        changed.push(s);
-        this.lastSoldierState.set(id, s);
-      }
-    }
-
-    const removed = [];
-    for (const oldId of this.lastSoldierState.keys()) {
-      if (!currentIds.has(oldId)) {
-        removed.push(oldId);
-        this.lastSoldierState.delete(oldId);
-      }
-    }
-
-    delete snap.soldiers;
-    snap.soldiersDelta = changed;
-    snap.removedSoldiers = removed;
-    return { type: 'SNAPSHOT', snapshot: snap };
+    if (isFull) this.forceFullSnapshot = false;
+    return {
+      type: 'SNAPSHOT',
+      snapshot: this.engine.getDeltaSnapshot(this.lastSoldierState, isFull),
+    };
   }
 
   startMatch() {

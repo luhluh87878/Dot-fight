@@ -84,6 +84,9 @@ export class AIController {
     this.baseOwnerTracker = new Map();
     // Pending two-pronged flank state for P-08: factionId -> { targetBaseId, leftIds, rightIds, pLeft, pRight, stageAt }
     this.flankPlans = new Map();
+    // Static map base adjacency degree cache (recomputed only if base count changes)
+    this.baseDegreeMap = null;
+    this.baseDegreeCount = -1;
   }
 
   rngNext() {
@@ -200,17 +203,28 @@ export class AIController {
       });
     }
 
-    // Compute lightweight hub degree (neighbors within ~240 world units)
-    const hubRadiusSq = 240 * 240;
-    for (let i = 0; i < allBases.length; i++) {
-      for (let j = i + 1; j < allBases.length; j++) {
-        const dx = allBases[i].x - allBases[j].x;
-        const dy = allBases[i].y - allBases[j].y;
-        if (dx * dx + dy * dy <= hubRadiusSq) {
-          allBases[i].degree++;
-          allBases[j].degree++;
+    // Precompute static base adjacency degree (neighbors within 240 units) once per map
+    if (!this.baseDegreeMap || this.baseDegreeCount !== allBases.length) {
+      const degMap = new Map();
+      for (let i = 0; i < allBases.length; i++) degMap.set(allBases[i].id, 0);
+      const hubRadiusSq = 240 * 240;
+      for (let i = 0; i < allBases.length; i++) {
+        const bi = allBases[i];
+        for (let j = i + 1; j < allBases.length; j++) {
+          const bj = allBases[j];
+          const dx = bi.x - bj.x;
+          const dy = bi.y - bj.y;
+          if (dx * dx + dy * dy <= hubRadiusSq) {
+            degMap.set(bi.id, degMap.get(bi.id) + 1);
+            degMap.set(bj.id, degMap.get(bj.id) + 1);
+          }
         }
       }
+      this.baseDegreeMap = degMap;
+      this.baseDegreeCount = allBases.length;
+    }
+    for (let i = 0; i < allBases.length; i++) {
+      allBases[i].degree = this.baseDegreeMap.get(allBases[i].id) || 0;
     }
 
     // 3. Single pass over soldiers: group IDLE soldiers per faction & moving vectors
@@ -401,11 +415,66 @@ export class AIController {
   }
 
   pickNearestSoldiers(soldiers, x, y, count) {
-    if (soldiers.length <= count) return soldiers.slice();
-    return soldiers
-      .slice()
-      .sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y))
-      .slice(0, count);
+    const n = soldiers.length;
+    if (count <= 0) return [];
+    if (n <= count) return soldiers.slice();
+
+    // Fixed-capacity max-heap of size `count` -> O(S log K) without full O(S log S) sort
+    const heapS = new Array(count);
+    const heapD = new Float64Array(count);
+    const heapI = new Int32Array(count);
+
+    const siftDown = (idx) => {
+      while (true) {
+        const l = idx * 2 + 1;
+        const r = l + 1;
+        let largest = idx;
+        if (l < count && (heapD[l] > heapD[largest] || (heapD[l] === heapD[largest] && heapI[l] > heapI[largest]))) {
+          largest = l;
+        }
+        if (r < count && (heapD[r] > heapD[largest] || (heapD[r] === heapD[largest] && heapI[r] > heapI[largest]))) {
+          largest = r;
+        }
+        if (largest === idx) break;
+        const tmpS = heapS[idx];
+        heapS[idx] = heapS[largest];
+        heapS[largest] = tmpS;
+        const tmpD = heapD[idx];
+        heapD[idx] = heapD[largest];
+        heapD[largest] = tmpD;
+        const tmpI = heapI[idx];
+        heapI[idx] = heapI[largest];
+        heapI[largest] = tmpI;
+        idx = largest;
+      }
+    };
+
+    for (let i = 0; i < count; i++) {
+      const s = soldiers[i];
+      const dx = s.x - x;
+      const dy = s.y - y;
+      heapS[i] = s;
+      heapD[i] = dx * dx + dy * dy;
+      heapI[i] = i;
+    }
+    for (let i = (count >> 1) - 1; i >= 0; i--) {
+      siftDown(i);
+    }
+
+    for (let i = count; i < n; i++) {
+      const s = soldiers[i];
+      const dx = s.x - x;
+      const dy = s.y - y;
+      const dSq = dx * dx + dy * dy;
+      if (dSq < heapD[0]) {
+        heapS[0] = s;
+        heapD[0] = dSq;
+        heapI[0] = i;
+        siftDown(0);
+      }
+    }
+
+    return heapS;
   }
 
   getMyCentroid(myNodes) {
@@ -419,12 +488,14 @@ export class AIController {
   }
 
   nearestEnemyDist(node, enemyNodes) {
-    let minDist = Infinity;
+    let minSq = Infinity;
     for (let i = 0; i < enemyNodes.length; i++) {
-      const d = Math.hypot(enemyNodes[i].x - node.x, enemyNodes[i].y - node.y);
-      if (d < minDist) minDist = d;
+      const dx = enemyNodes[i].x - node.x;
+      const dy = enemyNodes[i].y - node.y;
+      const dSq = dx * dx + dy * dy;
+      if (dSq < minSq) minSq = dSq;
     }
-    return minDist;
+    return minSq === Infinity ? Infinity : Math.sqrt(minSq);
   }
 
   executeAntiCapAllIn(ctx) {
@@ -464,12 +535,14 @@ export class AIController {
       }
     }
 
-    const damaged = ctx.myNodes
-      .filter((b) => b.hp < b.maxHp * 0.72 && b.id !== frontlineId)
-      .sort((a, b) => a.hp - b.hp);
-
-    if (damaged.length === 0) return false;
-    const needy = damaged[0];
+    let needy = null;
+    for (let i = 0; i < ctx.myNodes.length; i++) {
+      const b = ctx.myNodes[i];
+      if (b.id !== frontlineId && b.hp < b.maxHp * 0.72) {
+        if (!needy || b.hp < needy.hp) needy = b;
+      }
+    }
+    if (!needy) return false;
     const missing = Math.max(2, needy.maxHp - needy.hp);
     const sendCount = Math.min(missing, Math.max(2, Math.floor(ctx.idleSoldiers.length * 0.5)));
     if (sendCount <= 0) return false;
@@ -500,17 +573,20 @@ export class AIController {
 
   executeP01NearestNeutral(ctx) {
     if (ctx.neutralNodes.length === 0) return false;
-    const readyBases = ctx.myNodes.filter((b) => b.localUnits >= 8);
-    if (readyBases.length === 0) return false;
 
     let bestSrc = null;
     let bestDst = null;
-    let bestDist = Infinity;
-    for (const src of readyBases) {
-      for (const dst of ctx.neutralNodes) {
-        const d = Math.hypot(dst.x - src.x, dst.y - src.y);
-        if (d < bestDist) {
-          bestDist = d;
+    let bestDistSq = Infinity;
+    for (let i = 0; i < ctx.myNodes.length; i++) {
+      const src = ctx.myNodes[i];
+      if (src.localUnits < 8) continue;
+      for (let j = 0; j < ctx.neutralNodes.length; j++) {
+        const dst = ctx.neutralNodes[j];
+        const dx = dst.x - src.x;
+        const dy = dst.y - src.y;
+        const dSq = dx * dx + dy * dy;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
           bestSrc = src;
           bestDst = dst;
         }
@@ -519,9 +595,14 @@ export class AIController {
     if (!bestSrc || !bestDst) return false;
 
     const needed = Math.max(8, bestDst.hp + 1);
-    const local = ctx.idleSoldiers.filter(
-      (s) => Math.hypot(s.x - bestSrc.x, s.y - bestSrc.y) < 190
-    );
+    const local = [];
+    const rSq = 190 * 190;
+    for (let i = 0; i < ctx.idleSoldiers.length; i++) {
+      const s = ctx.idleSoldiers[i];
+      const dx = s.x - bestSrc.x;
+      const dy = s.y - bestSrc.y;
+      if (dx * dx + dy * dy < rSq) local.push(s);
+    }
     if (local.length < needed) return false;
 
     const batch = this.pickNearestSoldiers(local, bestDst.x, bestDst.y, needed);
@@ -535,25 +616,32 @@ export class AIController {
 
   executeP02WeakestNeighbor(ctx) {
     if (ctx.mapPhase !== 'EARLY' || ctx.enemyNodes.length === 0) return false;
-    const untowered = ctx.enemyNodes.filter((e) => e.threatScore === 0);
-    if (untowered.length === 0) return false;
-
     const centroid = this.getMyCentroid(ctx.myNodes);
+    const maxSearchSq = 420 * 420;
     let best = null;
     let bestDef = Infinity;
-    for (const e of untowered) {
+    for (let i = 0; i < ctx.enemyNodes.length; i++) {
+      const e = ctx.enemyNodes[i];
+      if (e.threatScore !== 0) continue;
       const def = e.localUnits + e.hp;
-      const dist = Math.hypot(e.x - centroid.x, e.y - centroid.y);
-      if (dist < 420 && def < bestDef) {
+      if (def >= bestDef) continue;
+      const dx = e.x - centroid.x;
+      const dy = e.y - centroid.y;
+      if (dx * dx + dy * dy < maxSearchSq) {
         bestDef = def;
         best = e;
       }
     }
     if (!best) return false;
 
-    const nearby = ctx.idleSoldiers.filter(
-      (s) => Math.hypot(s.x - best.x, s.y - best.y) < 380
-    );
+    const nearby = [];
+    const nearSq = 380 * 380;
+    for (let i = 0; i < ctx.idleSoldiers.length; i++) {
+      const s = ctx.idleSoldiers[i];
+      const dx = s.x - best.x;
+      const dy = s.y - best.y;
+      if (dx * dx + dy * dy < nearSq) nearby.push(s);
+    }
     if (
       nearby.length > 1.4 * bestDef &&
       this.canSafelyAttackEnemy(nearby.length, best)
@@ -572,27 +660,28 @@ export class AIController {
 
   executeP03EdgeHugging(ctx) {
     if (ctx.mapPhase === 'LATE') return false;
-    const targets = ctx.neutralNodes.concat(ctx.enemyNodes);
-    if (targets.length === 0) return false;
-
     const centroid = this.getMyCentroid(ctx.myNodes);
     const { cx, cy } = ctx.cache;
     let best = null;
     let bestScore = -Infinity;
 
-    for (const dst of targets) {
-      const dCenter = Math.hypot(dst.x - cx, dst.y - cy);
-      const dMove = Math.max(40, Math.hypot(dst.x - centroid.x, dst.y - centroid.y));
-      const cost = dst.hp + dst.localUnits + dst.towerCount * 15 + 1;
-      if (ctx.idleSoldiers.length < cost + 2) continue;
-      if (dst.ownerId && !this.canSafelyAttackEnemy(ctx.idleSoldiers.length, dst)) continue;
-
-      const score = dCenter / dMove;
-      if (score > bestScore) {
-        bestScore = score;
-        best = dst;
+    const scanList = (list) => {
+      for (let i = 0; i < list.length; i++) {
+        const dst = list[i];
+        const cost = dst.hp + dst.localUnits + dst.towerCount * 15 + 1;
+        if (ctx.idleSoldiers.length < cost + 2) continue;
+        if (dst.ownerId && !this.canSafelyAttackEnemy(ctx.idleSoldiers.length, dst)) continue;
+        const dCenter = Math.hypot(dst.x - cx, dst.y - cy);
+        const dMove = Math.max(40, Math.hypot(dst.x - centroid.x, dst.y - centroid.y));
+        const score = dCenter / dMove;
+        if (score > bestScore) {
+          bestScore = score;
+          best = dst;
+        }
       }
-    }
+    };
+    scanList(ctx.neutralNodes);
+    scanList(ctx.enemyNodes);
     if (!best) return false;
 
     if (ctx.profile.B === 'P-08' && best.threatScore > 0 && ctx.idleSoldiers.length > 60) {
@@ -616,16 +705,25 @@ export class AIController {
   executeP04Vulture(ctx) {
     if (ctx.enemyNodes.length === 0) return false;
     const centroid = this.getMyCentroid(ctx.myNodes);
-    const maxDist = 5.0 * BASE_R;
+    const maxDistSq = (5.0 * BASE_R * 2.2) ** 2;
 
-    const candidates = ctx.enemyNodes.filter((e) => {
-      const d = Math.hypot(e.x - centroid.x, e.y - centroid.y);
-      return d <= maxDist * 2.2 && (e.recentlyDamaged || e.localUnits < 3);
-    });
-    if (candidates.length === 0) return false;
+    let target = null;
+    let bestDef = Infinity;
+    for (let i = 0; i < ctx.enemyNodes.length; i++) {
+      const e = ctx.enemyNodes[i];
+      if (!e.recentlyDamaged && e.localUnits >= 3) continue;
+      const dx = e.x - centroid.x;
+      const dy = e.y - centroid.y;
+      if (dx * dx + dy * dy <= maxDistSq) {
+        const def = e.hp + e.localUnits;
+        if (def < bestDef) {
+          bestDef = def;
+          target = e;
+        }
+      }
+    }
+    if (!target) return false;
 
-    candidates.sort((a, b) => a.hp + a.localUnits - (b.hp + b.localUnits));
-    const target = candidates[0];
     const sendCount = Math.min(20, Math.max(12, target.hp + target.localUnits + 4));
     if (ctx.idleSoldiers.length < sendCount) return false;
     if (!this.canSafelyAttackEnemy(sendCount, target)) return false;
@@ -645,15 +743,19 @@ export class AIController {
     const centroid = this.getMyCentroid(ctx.myNodes);
     const myAngle = (Math.atan2(centroid.y - cy, centroid.x - cx) + Math.PI * 2) % (Math.PI * 2);
 
-    const sorted = ctx.enemyNodes
-      .map((e) => {
-        const ang = (Math.atan2(e.y - cy, e.x - cx) + Math.PI * 2) % (Math.PI * 2);
-        const cwDelta = (ang - myAngle + Math.PI * 2) % (Math.PI * 2);
-        return { node: e, cwDelta };
-      })
-      .sort((a, b) => a.cwDelta - b.cwDelta);
+    let target = null;
+    let bestDelta = Infinity;
+    for (let i = 0; i < ctx.enemyNodes.length; i++) {
+      const e = ctx.enemyNodes[i];
+      const ang = (Math.atan2(e.y - cy, e.x - cx) + Math.PI * 2) % (Math.PI * 2);
+      const cwDelta = (ang - myAngle + Math.PI * 2) % (Math.PI * 2);
+      if (cwDelta < bestDelta) {
+        bestDelta = cwDelta;
+        target = e;
+      }
+    }
+    if (!target) return false;
 
-    const target = sorted[0].node;
     const available = ctx.idleSoldiers.length;
     if (!this.canSafelyAttackEnemy(available, target)) return false;
 
@@ -668,18 +770,27 @@ export class AIController {
   }
 
   executeP13HighCapPoacher(ctx) {
-    const targets = ctx.neutralNodes
-      .concat(ctx.enemyNodes)
-      .filter((n) => n.maxLevel >= 5 && n.threatScore === 0);
-    if (targets.length === 0) return false;
-
     const centroid = this.getMyCentroid(ctx.myNodes);
-    targets.sort(
-      (a, b) =>
-        Math.hypot(a.x - centroid.x, a.y - centroid.y) -
-        Math.hypot(b.x - centroid.x, b.y - centroid.y)
-    );
-    const target = targets[0];
+    let target = null;
+    let bestDistSq = Infinity;
+
+    const scanList = (list) => {
+      for (let i = 0; i < list.length; i++) {
+        const n = list[i];
+        if (n.maxLevel < 5 || n.threatScore !== 0) continue;
+        const dx = n.x - centroid.x;
+        const dy = n.y - centroid.y;
+        const dSq = dx * dx + dy * dy;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          target = n;
+        }
+      }
+    };
+    scanList(ctx.neutralNodes);
+    scanList(ctx.enemyNodes);
+    if (!target) return false;
+
     const need = target.hp + target.localUnits + 3;
     if (ctx.idleSoldiers.length < need) return false;
     if (target.ownerId && !this.canSafelyAttackEnemy(need, target)) return false;
@@ -694,32 +805,42 @@ export class AIController {
   }
 
   executeFallbackAttack(ctx) {
-    const targets = ctx.neutralNodes.concat(ctx.enemyNodes);
-    if (targets.length === 0) return false;
+    if (ctx.neutralNodes.length === 0 && ctx.enemyNodes.length === 0) return false;
 
+    const localSq = 190 * 190;
     let bestPlan = null;
-    for (const src of ctx.myNodes) {
-      const local = ctx.idleSoldiers.filter(
-        (s) => Math.hypot(s.x - src.x, s.y - src.y) < 190
-      );
+    for (let i = 0; i < ctx.myNodes.length; i++) {
+      const src = ctx.myNodes[i];
+      const local = [];
+      for (let sIdx = 0; sIdx < ctx.idleSoldiers.length; sIdx++) {
+        const s = ctx.idleSoldiers[sIdx];
+        const dx = s.x - src.x;
+        const dy = s.y - src.y;
+        if (dx * dx + dy * dy < localSq) local.push(s);
+      }
       if (local.length < 6) continue;
 
-      for (const dst of targets) {
-        const dist = Math.hypot(dst.x - src.x, dst.y - src.y);
-        const effectiveCost = dst.hp + dst.localUnits + dst.towerCount * 15 + 2;
-        if (local.length < effectiveCost) continue;
-        if (dst.ownerId && !this.canSafelyAttackEnemy(local.length, dst)) continue;
+      const evalTargetList = (list) => {
+        for (let tIdx = 0; tIdx < list.length; tIdx++) {
+          const dst = list[tIdx];
+          const effectiveCost = dst.hp + dst.localUnits + dst.towerCount * 15 + 2;
+          if (local.length < effectiveCost) continue;
+          if (dst.ownerId && !this.canSafelyAttackEnemy(local.length, dst)) continue;
 
-        const score = effectiveCost * 11 + dist * 0.48 - dst.level * 15 - dst.maxLevel * 12;
-        if (!bestPlan || score < bestPlan.score) {
-          bestPlan = {
-            score,
-            soldiers: local,
-            dst,
-            needed: Math.min(local.length - 1, effectiveCost + 2),
-          };
+          const dist = Math.hypot(dst.x - src.x, dst.y - src.y);
+          const score = effectiveCost * 11 + dist * 0.48 - dst.level * 15 - dst.maxLevel * 12;
+          if (!bestPlan || score < bestPlan.score) {
+            bestPlan = {
+              score,
+              soldiers: local,
+              dst,
+              needed: Math.min(local.length - 1, effectiveCost + 2),
+            };
+          }
         }
-      }
+      };
+      evalTargetList(ctx.neutralNodes);
+      evalTargetList(ctx.enemyNodes);
     }
 
     if (!bestPlan || bestPlan.needed < 2) return false;
@@ -919,11 +1040,14 @@ export class AIController {
     let targetY = ctx.cache.cy;
     if (ctx.enemyNodes.length > 0) {
       let nearest = ctx.enemyNodes[0];
-      let minD = Infinity;
-      for (const e of ctx.enemyNodes) {
-        const d = Math.hypot(e.x - centroid.x, e.y - centroid.y);
-        if (d < minD) {
-          minD = d;
+      let minSq = Infinity;
+      for (let i = 0; i < ctx.enemyNodes.length; i++) {
+        const e = ctx.enemyNodes[i];
+        const dx = e.x - centroid.x;
+        const dy = e.y - centroid.y;
+        const dSq = dx * dx + dy * dy;
+        if (dSq < minSq) {
+          minSq = dSq;
           nearest = e;
         }
       }
@@ -977,25 +1101,38 @@ export class AIController {
     if (strat === 'P-11' && ctx.myNodes.length >= 8 && ctx.enemyNodes.length > 0) {
       let frontline = ctx.myNodes[0];
       let minD = Infinity;
-      for (const m of ctx.myNodes) {
+      for (let i = 0; i < ctx.myNodes.length; i++) {
+        const m = ctx.myNodes[i];
         const d = this.nearestEnemyDist(m, ctx.enemyNodes);
         if (d < minD) {
           minD = d;
           frontline = m;
         }
       }
-      const secondLine = ctx.myNodes
-        .filter((m) => {
-          const d = Math.hypot(m.x - frontline.x, m.y - frontline.y);
-          return m.id !== frontline.id && d >= 2.0 * BASE_R && d <= 4.5 * BASE_R;
-        })
-        .sort((a, b) => a.localUnits - b.localUnits);
 
-      if (secondLine.length > 0 && ctx.idleSoldiers.length >= 12) {
-        const anchor = secondLine[0];
-        const backlineSoldiers = ctx.idleSoldiers.filter(
-          (s) => Math.hypot(s.x - frontline.x, s.y - frontline.y) > 2.5 * BASE_R
-        );
+      const minSq = (2.0 * BASE_R) ** 2;
+      const maxSq = (4.5 * BASE_R) ** 2;
+      let anchor = null;
+      for (let i = 0; i < ctx.myNodes.length; i++) {
+        const m = ctx.myNodes[i];
+        if (m.id === frontline.id) continue;
+        const dx = m.x - frontline.x;
+        const dy = m.y - frontline.y;
+        const dSq = dx * dx + dy * dy;
+        if (dSq >= minSq && dSq <= maxSq) {
+          if (!anchor || m.localUnits < anchor.localUnits) anchor = m;
+        }
+      }
+
+      if (anchor && ctx.idleSoldiers.length >= 12) {
+        const backSq = (2.5 * BASE_R) ** 2;
+        const backlineSoldiers = [];
+        for (let i = 0; i < ctx.idleSoldiers.length; i++) {
+          const s = ctx.idleSoldiers[i];
+          const dx = s.x - frontline.x;
+          const dy = s.y - frontline.y;
+          if (dx * dx + dy * dy > backSq) backlineSoldiers.push(s);
+        }
         if (backlineSoldiers.length >= 6) {
           const batch = this.pickNearestSoldiers(
             backlineSoldiers,
@@ -1013,30 +1150,31 @@ export class AIController {
       }
     }
 
+    if (ctx.idleSoldiers.length < 10) return false;
+
     // P-10 Backline Core Upgrade OR P-15 Wide Economy Upgrade (also fallback)
-    const upgradeCandidates = ctx.myNodes
-      .filter((b) => b.hp === b.maxHp && b.level < b.maxLevel)
-      .filter((b) => {
-        if (strat === 'P-10' && ctx.enemyNodes.length > 0) {
-          return this.nearestEnemyDist(b, ctx.enemyNodes) > 6.0 * BASE_R;
+    let upBase = null;
+    let bestVal = strat === 'P-10' && ctx.enemyNodes.length > 0 ? -Infinity : Infinity;
+    const safeMinDist = 6.0 * BASE_R;
+
+    for (let i = 0; i < ctx.myNodes.length; i++) {
+      const b = ctx.myNodes[i];
+      if (b.hp !== b.maxHp || b.level >= b.maxLevel) continue;
+      if (strat === 'P-10' && ctx.enemyNodes.length > 0) {
+        const d = this.nearestEnemyDist(b, ctx.enemyNodes);
+        if (d > safeMinDist && d > bestVal) {
+          bestVal = d;
+          upBase = b;
         }
-        return true;
-      });
-
-    if (upgradeCandidates.length === 0 || ctx.idleSoldiers.length < 10) return false;
-
-    if (strat === 'P-10' && ctx.enemyNodes.length > 0) {
-      // Deepest backline core first
-      upgradeCandidates.sort(
-        (a, b) =>
-          this.nearestEnemyDist(b, ctx.enemyNodes) - this.nearestEnemyDist(a, ctx.enemyNodes)
-      );
-    } else {
-      // Lowest level first (P-15 / fallback)
-      upgradeCandidates.sort((a, b) => a.level - b.level);
+      } else {
+        if (b.level < bestVal) {
+          bestVal = b.level;
+          upBase = b;
+        }
+      }
     }
 
-    const upBase = upgradeCandidates[0];
+    if (!upBase) return false;
     const remainingCost = GAME_CONFIG.LEVELS[upBase.level].upgradeCost - upBase.upgradeProgress;
     const sendCount = Math.min(
       remainingCost,

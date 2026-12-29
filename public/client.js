@@ -53,6 +53,7 @@ const state = {
 
   snapshot: null,
   factionMap: new Map(), // factionId -> faction object
+  baseById: new Map(), // baseId -> base object
   // Smooth visual interpolation map: soldierId -> { x, y, tx, ty, factionId, stateCode }
   renderSoldiers: new Map(),
   draftSelection: new Set(),
@@ -2435,13 +2436,25 @@ function renderLoop(now) {
   }
 
   drawBattlefield(dt);
-  if (minimapDirty || now - lastMinimapDrawAt >= 66) {
+  if (minimapDirty && now - lastMinimapDrawAt >= 66) {
     drawMinimap();
     minimapDirty = false;
     lastMinimapDrawAt = now;
   }
 
   requestAnimationFrame(renderLoop);
+}
+
+const dashPatternCache = new Map();
+function getDashPattern(lv, dashRadius, dashCount) {
+  const key = (lv << 8) | dashCount;
+  let pat = dashPatternCache.get(key);
+  if (!pat) {
+    const half = (Math.PI * dashRadius) / dashCount;
+    pat = [half, half];
+    dashPatternCache.set(key, pat);
+  }
+  return pat;
 }
 
 function drawBattlefield(dt) {
@@ -2472,6 +2485,7 @@ function drawBattlefield(dt) {
   const vTop = state.camera.y - viewH / 2 / zoom - cullMargin;
   const vBottom = state.camera.y + viewH / 2 / zoom + cullMargin;
   const inView = (x, y) => x >= vLeft && x <= vRight && y >= vTop && y <= vBottom;
+  const maxLvRad = GAME_CONFIG.LEVELS[GAME_CONFIG.MAX_LEVEL].radius + 20;
 
   // Bounded Arena Surface (clean matte sheet, no grid lines!)
   ctx.fillStyle = '#F5F3EE';
@@ -2492,11 +2506,15 @@ function drawBattlefield(dt) {
   }
 
   // 1. Draw Bases (Rule C1 & D1):
-  // - Outer dashed circles for all remaining upgradeable levels (L+1 .. MAX_LEVEL)
-  // - Solid large circle of radius = effectiveRadius (smoothly grows toward next dashed ring during upgrade!)
-  // - Player bases show centered faction letter (A, B, C...); gray neutral bases show NO text
-  // - Value-less HP bar strip displaying current HP percentage (no numbers, no level text!)
   for (const b of snap.bases) {
+    if (
+      b.x < vLeft - maxLvRad ||
+      b.x > vRight + maxLvRad ||
+      b.y < vTop - maxLvRad ||
+      b.y > vBottom + maxLvRad
+    ) {
+      continue;
+    }
     const owner = b.ownerId ? state.factionMap.get(b.ownerId) : null;
     const fillColor = owner ? owner.color : GAME_CONFIG.NEUTRAL_COLOR;
     const isFrozen = owner ? !owner.online && !owner.eliminated : false;
@@ -2513,12 +2531,9 @@ function drawBattlefield(dt) {
         : 'rgba(64, 70, 82, 0.82)';
       for (let lv = b.level + 1; lv <= baseMaxLevel; lv++) {
         const dashRadius = GAME_CONFIG.LEVELS[lv].radius;
-        // Exact integer dash count around circumference so dashes stay distinct at all zoom levels
-        // and close seamlessly without an overlapping seam
         const screenCirc = 2 * Math.PI * dashRadius * zoom;
         const dashCount = Math.max(8, Math.min(34, Math.round(screenCirc / 9.5)));
-        const periodWorld = (2 * Math.PI * dashRadius) / dashCount;
-        ctx.setLineDash([periodWorld * 0.5, periodWorld * 0.5]);
+        ctx.setLineDash(getDashPattern(lv, dashRadius, dashCount));
         ctx.beginPath();
         ctx.arc(b.x, b.y, dashRadius, 0, Math.PI * 2);
         ctx.stroke();
@@ -2573,6 +2588,19 @@ function drawBattlefield(dt) {
       ctx.restore();
     }
 
+    // Auto-Attack locked target indicator ring
+    if (state.autoAttack.enabled && state.autoAttack.targetBaseId === b.id) {
+      const lockR = b.effectiveRadius + 8;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, lockR, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(239, 68, 68, 0.9)';
+      ctx.lineWidth = Math.max(2, 2.6 / zoom);
+      ctx.setLineDash([6, 4]);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // 1c. Center Faction Letter on Player Bases ONLY (Rule D1: neutral gray shows NO text)
     if (owner) {
       const code = owner.id;
@@ -2614,10 +2642,18 @@ function drawBattlefield(dt) {
   if (Array.isArray(snap.towers)) {
     for (const t of snap.towers) {
       if (t.type !== 'SLOW') continue;
-      const base = snap.bases.find((bb) => bb.id === t.baseId);
+      const base = state.baseById.get(t.baseId);
       const owner = state.factionMap.get(t.ownerId);
       if (!base || !owner || !owner.online) continue;
       const rAura = base.effectiveRadius * GAME_CONFIG.SLOW_TOWER_RADIUS_MULT;
+      if (
+        base.x < vLeft - rAura ||
+        base.x > vRight + rAura ||
+        base.y < vTop - rAura ||
+        base.y > vBottom + rAura
+      ) {
+        continue;
+      }
       ctx.save();
       ctx.beginPath();
       ctx.arc(base.x, base.y, rAura, 0, Math.PI * 2);
@@ -2662,12 +2698,20 @@ function drawBattlefield(dt) {
     ctx.stroke();
   }
 
-  // 2.5. Fire Tower Cones (1/5 circle = 72 deg)
+  // 2.5. Fire Tower Cones
   if (Array.isArray(snap.towers)) {
     const halfCone = GAME_CONFIG.FIRE_TOWER_CONE_ANGLE / 2;
     for (const t of snap.towers) {
       if (t.type !== 'FIRE' || !t.burning) continue;
       const flameRadius = t.rBase * GAME_CONFIG.FIRE_TOWER_FLAME_MULT;
+      if (
+        t.x < vLeft - flameRadius ||
+        t.x > vRight + flameRadius ||
+        t.y < vTop - flameRadius ||
+        t.y > vBottom + flameRadius
+      ) {
+        continue;
+      }
       ctx.save();
       ctx.beginPath();
       ctx.moveTo(t.x, t.y);
@@ -2773,9 +2817,10 @@ function drawBattlefield(dt) {
     for (const t of snap.towers) {
       const f = state.factionMap.get(t.ownerId);
       const color = f ? f.color : '#1B1D21';
-      const base = snap.bases.find((bb) => bb.id === t.baseId);
+      const base = state.baseById.get(t.baseId);
       const drawX = t.type === 'SHOCKWAVE' && base ? base.x : t.x;
       const drawY = t.type === 'SHOCKWAVE' && base ? base.y - base.effectiveRadius : t.y;
+      if (!inView(drawX, drawY)) continue;
 
       ctx.save();
       ctx.beginPath();

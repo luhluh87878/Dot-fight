@@ -98,6 +98,15 @@ export class GameEngine {
     this.nextArrowId = 1;
     this.commandSeq = 0;
 
+    // Performance caches & reusable spatial grid scratch buffers
+    this._baseGrid = null;
+    this._baseGridDirty = true;
+    this._preGridScratch = {};
+    this._postGridScratch = {};
+    this._slowGridScratch = {};
+    this._soldierSetVersion = 0;
+    this._countsDirty = true;
+
     // Lightweight match statistics (no replay is stored): per-second series + counters.
     this.matchStats = {
       baseTransfers: 0,
@@ -508,6 +517,8 @@ export class GameEngine {
       outerRing: [], // Array of { soldierId, angle }
     };
     this.bases.set(id, base);
+    this._baseGridDirty = true;
+    this._countsDirty = true;
     this.recalculateAllFactions();
     return base;
   }
@@ -555,8 +566,15 @@ export class GameEngine {
       shockMarks: {},
       fireMarks: {},
     };
+    const isReplace = this.soldiers.has(sId);
     this.soldiers.set(sId, soldier);
-    if (!skipRecalc) {
+    this._soldierSetVersion++;
+    if (isReplace) {
+      this._countsDirty = true;
+    } else if (!this._countsDirty) {
+      faction.soldierCount++;
+    }
+    if (!skipRecalc && this._countsDirty) {
       this.recalculateFactionCounts();
     }
     return soldier;
@@ -1191,18 +1209,75 @@ export class GameEngine {
     return { ok: true, status: 'UNFROZEN' };
   }
 
-  buildSoldierGrid(soldierList, cellSize) {
+  getBaseGrid() {
+    if (!this._baseGridDirty && this._baseGrid) {
+      return this._baseGrid;
+    }
+    const cellSize = 128;
+    const cols = Math.max(1, Math.ceil((this.mapWidth || 1200) / cellSize));
+    const rows = Math.max(1, Math.ceil((this.mapHeight || 900) / cellSize));
+    const cells = new Array(cols * rows);
+    let maxBaseRadius = GAME_CONFIG.LEVELS[1].radius;
+    const baseList = [];
+    for (const b of this.bases.values()) {
+      baseList.push(b);
+      const r = getBaseEffectiveRadius(b);
+      b._effRadius = r;
+      if (r > maxBaseRadius) maxBaseRadius = r;
+      const cx = Math.max(0, Math.min(cols - 1, (b.x / cellSize) | 0));
+      const cy = Math.max(0, Math.min(rows - 1, (b.y / cellSize) | 0));
+      const idx = cy * cols + cx;
+      if (!cells[idx]) cells[idx] = [b];
+      else cells[idx].push(b);
+    }
+    this._baseGrid = { cells, cols, rows, cellSize, baseList, maxBaseRadius };
+    this._baseGridDirty = false;
+    return this._baseGrid;
+  }
+
+  buildSoldierGrid(soldierList, cellSize, scratch = null) {
     const cols = Math.max(1, Math.ceil(this.mapWidth / cellSize));
     const rows = Math.max(1, Math.ceil(this.mapHeight / cellSize));
-    const cells = new Array(cols * rows);
+    const total = cols * rows;
+    let cells;
+    let usedBuckets = null;
+    let pool = null;
+
+    if (scratch) {
+      if (!scratch.cells || scratch.cells.length !== total) {
+        scratch.cells = new Array(total);
+        scratch.usedBuckets = [];
+        scratch.bucketPool = [];
+      } else {
+        for (let i = 0; i < scratch.usedBuckets.length; i++) {
+          const bIdx = scratch.usedBuckets[i];
+          const b = scratch.cells[bIdx];
+          b.length = 0;
+          scratch.bucketPool.push(b);
+          scratch.cells[bIdx] = undefined;
+        }
+        scratch.usedBuckets.length = 0;
+      }
+      cells = scratch.cells;
+      usedBuckets = scratch.usedBuckets;
+      pool = scratch.bucketPool;
+    } else {
+      cells = new Array(total);
+    }
+
     for (let i = 0; i < soldierList.length; i++) {
       const s = soldierList[i];
       s._gridIdx = i;
       const cx = Math.max(0, Math.min(cols - 1, (s.x / cellSize) | 0));
       const cy = Math.max(0, Math.min(rows - 1, (s.y / cellSize) | 0));
       const idx = cy * cols + cx;
-      if (!cells[idx]) cells[idx] = [s];
-      else cells[idx].push(s);
+      let bucket = cells[idx];
+      if (!bucket) {
+        bucket = pool && pool.length > 0 ? pool.pop() : [];
+        cells[idx] = bucket;
+        if (usedBuckets) usedBuckets.push(idx);
+      }
+      bucket.push(s);
     }
     return { cells, cols, rows, cellSize };
   }
@@ -1211,10 +1286,11 @@ export class GameEngine {
    * Finds nearest enemy target (enemy soldier, enemy base, or neutral base) within AUTO_ATTACK_RANGE.
    * Does not prioritize soldiers vs bases; strictly selects closest surface distance (Section 6.3).
    */
-  findNearestAutoAttackTarget(soldier, grid = null) {
+  findNearestAutoAttackTarget(soldier, grid = null, baseGrid = null) {
     let bestTarget = null;
     let bestSurfaceDist = GAME_CONFIG.AUTO_ATTACK_RANGE;
-    const maxCenterDist = GAME_CONFIG.AUTO_ATTACK_RANGE + soldier.radius + GAME_CONFIG.SOLDIER_RADIUS;
+    const sr = soldier.radius;
+    const maxCenterDist = GAME_CONFIG.AUTO_ATTACK_RANGE + sr + GAME_CONFIG.SOLDIER_RADIUS;
     const maxCenterDistSq = maxCenterDist * maxCenterDist;
 
     if (grid) {
@@ -1238,7 +1314,10 @@ export class GameEngine {
             const dy = other.y - soldier.y;
             const dSq = dx * dx + dy * dy;
             if (dSq > maxCenterDistSq) continue;
-            const surfaceDist = Math.sqrt(dSq) - soldier.radius - other.radius;
+            const sumR = sr + other.radius;
+            const cutoff = bestSurfaceDist + sumR;
+            if (dSq > cutoff * cutoff) continue;
+            const surfaceDist = Math.sqrt(dSq) - sumR;
             if (surfaceDist <= bestSurfaceDist) {
               bestSurfaceDist = surfaceDist;
               bestTarget = { kind: 'SOLDIER', id: other.id, x: other.x, y: other.y };
@@ -1253,7 +1332,10 @@ export class GameEngine {
         const dy = other.y - soldier.y;
         const dSq = dx * dx + dy * dy;
         if (dSq > maxCenterDistSq) continue;
-        const surfaceDist = Math.sqrt(dSq) - soldier.radius - other.radius;
+        const sumR = sr + other.radius;
+        const cutoff = bestSurfaceDist + sumR;
+        if (dSq > cutoff * cutoff) continue;
+        const surfaceDist = Math.sqrt(dSq) - sumR;
         if (surfaceDist <= bestSurfaceDist) {
           bestSurfaceDist = surfaceDist;
           bestTarget = { kind: 'SOLDIER', id: other.id, x: other.x, y: other.y };
@@ -1261,18 +1343,38 @@ export class GameEngine {
       }
     }
 
-    for (const base of this.bases.values()) {
-      if (base.ownerId === soldier.factionId) continue;
-      const bRad = getBaseEffectiveRadius(base);
-      const dx = base.x - soldier.x;
-      const dy = base.y - soldier.y;
-      const maxB = GAME_CONFIG.AUTO_ATTACK_RANGE + soldier.radius + bRad;
-      const dSq = dx * dx + dy * dy;
-      if (dSq > maxB * maxB) continue;
-      const surfaceDist = Math.sqrt(dSq) - soldier.radius - bRad;
-      if (surfaceDist <= bestSurfaceDist) {
-        bestSurfaceDist = surfaceDist;
-        bestTarget = { kind: 'BASE', id: base.id, x: base.x, y: base.y };
+    const bGrid = baseGrid || this.getBaseGrid();
+    const bCells = bGrid.cells;
+    const bCols = bGrid.cols;
+    const bRows = bGrid.rows;
+    const bCellSize = bGrid.cellSize;
+    const searchReach = bestSurfaceDist + sr + bGrid.maxBaseRadius;
+    const bMinX = Math.max(0, ((soldier.x - searchReach) / bCellSize) | 0);
+    const bMaxX = Math.min(bCols - 1, ((soldier.x + searchReach) / bCellSize) | 0);
+    const bMinY = Math.max(0, ((soldier.y - searchReach) / bCellSize) | 0);
+    const bMaxY = Math.min(bRows - 1, ((soldier.y + searchReach) / bCellSize) | 0);
+
+    for (let cy = bMinY; cy <= bMaxY; cy++) {
+      const rowOffset = cy * bCols;
+      for (let cx = bMinX; cx <= bMaxX; cx++) {
+        const bucket = bCells[rowOffset + cx];
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i++) {
+          const base = bucket[i];
+          if (base.ownerId === soldier.factionId) continue;
+          const bRad = base._effRadius ?? getBaseEffectiveRadius(base);
+          const dx = base.x - soldier.x;
+          const dy = base.y - soldier.y;
+          const sumR = sr + bRad;
+          const cutoff = bestSurfaceDist + sumR;
+          const dSq = dx * dx + dy * dy;
+          if (dSq > cutoff * cutoff) continue;
+          const surfaceDist = Math.sqrt(dSq) - sumR;
+          if (surfaceDist <= bestSurfaceDist) {
+            bestSurfaceDist = surfaceDist;
+            bestTarget = { kind: 'BASE', id: base.id, x: base.x, y: base.y };
+          }
+        }
       }
     }
 
@@ -1309,26 +1411,50 @@ export class GameEngine {
     this.tick++;
     this.time += dt;
 
-    // Precompute active online slow towers once per tick for O(1) lookup per tower
+    // Update cached base effective radii & maxBaseRadius once per tick for O(1) lookup
+    const baseGrid = this.getBaseGrid();
+    const baseList = baseGrid.baseList;
+    const nBases = baseList.length;
+    let maxBaseRadius = GAME_CONFIG.LEVELS[1].radius;
+    for (let k = 0; k < nBases; k++) {
+      const b = baseList[k];
+      const r = getBaseEffectiveRadius(b);
+      b._effRadius = r;
+      if (r > maxBaseRadius) maxBaseRadius = r;
+    }
+    baseGrid.maxBaseRadius = maxBaseRadius;
+
+    // Precompute active online slow towers & optional slow-tower spatial grid once per tick
     const activeSlow = [];
+    let maxSlowRange = 0;
     for (const t of this.towers.values()) {
       if (t.type !== 'SLOW') continue;
       const owner = this.factions.get(t.ownerId);
       if (!owner || owner.eliminated || !owner.online) continue;
       const base = this.bases.get(t.baseId);
       if (!base || base.ownerId !== t.ownerId) continue;
+      const range = (base._effRadius ?? getBaseEffectiveRadius(base)) * GAME_CONFIG.SLOW_TOWER_RADIUS_MULT;
+      if (range > maxSlowRange) maxSlowRange = range;
       activeSlow.push({
         ownerId: t.ownerId,
         x: base.x,
         y: base.y,
-        range: getBaseEffectiveRadius(base) * GAME_CONFIG.SLOW_TOWER_RADIUS_MULT,
+        range,
       });
     }
     this._activeSlowTowers = activeSlow;
+    if (activeSlow.length > 2) {
+      const sGrid = this.buildSoldierGrid(activeSlow, 128, this._slowGridScratch);
+      sGrid.maxRange = maxSlowRange;
+      this._slowGrid = sGrid;
+    } else {
+      this._slowGrid = null;
+    }
 
     // Pre-move spatial grid for O(N) auto-attack target lookup
     const preMoveList = Array.from(this.soldiers.values());
-    const preMoveGrid = preMoveList.length > 16 ? this.buildSoldierGrid(preMoveList, 64) : null;
+    const preMoveGrid =
+      preMoveList.length > 16 ? this.buildSoldierGrid(preMoveList, 64, this._preGridScratch) : null;
 
     // -------------------------------------------------------------------------
     // 1. Update soldier movement & idle auto-attack targeting
@@ -1367,7 +1493,7 @@ export class GameEngine {
         }
       } else {
         // IDLE or AUTO_ATTACK (no active player command)
-        const target = this.findNearestAutoAttackTarget(s, preMoveGrid);
+        const target = this.findNearestAutoAttackTarget(s, preMoveGrid, baseGrid);
         if (target) {
           // Rule A2: Stepping out for auto-attack permanently detaches from base garrison
           if (s.garrison) {
@@ -1411,9 +1537,12 @@ export class GameEngine {
     // -------------------------------------------------------------------------
     const candidateEvents = [];
 
-    // 2a. Base production timers
-    this.recalculateFactionCounts();
-    for (const base of this.bases.values()) {
+    // 2a. Base production timers (reconcile counts periodically every 300 ticks / 5s or if dirty)
+    if (this._countsDirty || this.tick % 300 === 0) {
+      this.recalculateFactionCounts();
+    }
+    for (let k = 0; k < nBases; k++) {
+      const base = baseList[k];
       if (this.canBaseProduce(base)) {
         base.isProducing = true;
         base.productionTimer += dt;
@@ -1434,9 +1563,10 @@ export class GameEngine {
     // 2b. Enemy soldier-soldier collisions (Spatial Grid O(N))
     const soldierList = preMoveList;
     const nSoldiers = soldierList.length;
+    let postMoveColGrid = null;
     if (nSoldiers > 16) {
-      const colGrid = this.buildSoldierGrid(soldierList, 32);
-      const { cells, cols, rows, cellSize } = colGrid;
+      postMoveColGrid = this.buildSoldierGrid(soldierList, 32, this._postGridScratch);
+      const { cells, cols, rows, cellSize } = postMoveColGrid;
       for (let i = 0; i < nSoldiers; i++) {
         const s1 = soldierList[i];
         const scx = Math.max(0, Math.min(cols - 1, (s1.x / cellSize) | 0));
@@ -1488,14 +1618,12 @@ export class GameEngine {
       }
     }
 
-    // 2c. Soldier-base contacts (attacks on non-friendly bases + explicit arrivals at friendly bases)
-    // Precompute live effective radii once per tick and skip irrelevant friendly base pairs prior to distance math
-    const baseList = Array.from(this.bases.values());
-    const nBases = baseList.length;
-    const baseRadii = new Float64Array(nBases);
-    for (let k = 0; k < nBases; k++) {
-      baseRadii[k] = getBaseEffectiveRadius(baseList[k]);
-    }
+    // 2c. Soldier-base contacts via Base Spatial Grid O(S * local candidates)
+    const bCells = baseGrid.cells;
+    const bCols = baseGrid.cols;
+    const bRows = baseGrid.rows;
+    const bCellSize = baseGrid.cellSize;
+    const maxReachPad = GAME_CONFIG.SOLDIER_RADIUS + baseGrid.maxBaseRadius;
 
     for (let i = 0; i < nSoldiers; i++) {
       const s = soldierList[i];
@@ -1507,23 +1635,35 @@ export class GameEngine {
       const sy = s.y;
       const sr = s.radius;
 
-      for (let k = 0; k < nBases; k++) {
-        const b = baseList[k];
-        if (b.ownerId === sFactionId && (!isMoveToBase || targetBaseId !== b.id)) {
-          continue;
-        }
-        const hitDist = sr + baseRadii[k];
-        const dx = sx - b.x;
-        if (dx > hitDist || dx < -hitDist) continue;
-        const dy = sy - b.y;
-        if (dy > hitDist || dy < -hitDist) continue;
+      const minX = Math.max(0, ((sx - maxReachPad) / bCellSize) | 0);
+      const maxX = Math.min(bCols - 1, ((sx + maxReachPad) / bCellSize) | 0);
+      const minY = Math.max(0, ((sy - maxReachPad) / bCellSize) | 0);
+      const maxY = Math.min(bRows - 1, ((sy + maxReachPad) / bCellSize) | 0);
 
-        if (dx * dx + dy * dy <= hitDist * hitDist) {
-          candidateEvents.push({
-            type: 'BASE_CONTACT',
-            soldierId: s.id,
-            baseId: b.id,
-          });
+      for (let cy = minY; cy <= maxY; cy++) {
+        const rowOff = cy * bCols;
+        for (let cx = minX; cx <= maxX; cx++) {
+          const bucket = bCells[rowOff + cx];
+          if (!bucket) continue;
+          for (let k = 0; k < bucket.length; k++) {
+            const b = bucket[k];
+            if (b.ownerId === sFactionId && (!isMoveToBase || targetBaseId !== b.id)) {
+              continue;
+            }
+            const hitDist = sr + b._effRadius;
+            const dx = sx - b.x;
+            if (dx > hitDist || dx < -hitDist) continue;
+            const dy = sy - b.y;
+            if (dy > hitDist || dy < -hitDist) continue;
+
+            if (dx * dx + dy * dy <= hitDist * hitDist) {
+              candidateEvents.push({
+                type: 'BASE_CONTACT',
+                soldierId: s.id,
+                baseId: b.id,
+              });
+            }
+          }
         }
       }
     }
@@ -1531,6 +1671,7 @@ export class GameEngine {
     // -------------------------------------------------------------------------
     // 3. Shuffle simultaneous events with authoritative PRNG & execute one-by-one
     // -------------------------------------------------------------------------
+    const preEventSoldierVersion = this._soldierSetVersion;
     if (candidateEvents.length > 1) {
       this.rng.shuffle(candidateEvents);
     }
@@ -1545,13 +1686,23 @@ export class GameEngine {
     // -------------------------------------------------------------------------
     if (!this.gameOver) {
       stepIntervalCards(this, dt);
-      const postSoldierList =
-        this.soldiers.size > 16 ? Array.from(this.soldiers.values()) : null;
-      const postGrid = postSoldierList ? this.buildSoldierGrid(postSoldierList, 32) : null;
+      let postGrid = null;
+      if (this.soldiers.size > 16) {
+        if (postMoveColGrid && this._soldierSetVersion === preEventSoldierVersion) {
+          postGrid = postMoveColGrid;
+        } else {
+          postGrid = this.buildSoldierGrid(
+            Array.from(this.soldiers.values()),
+            32,
+            this._postGridScratch
+          );
+        }
+      }
       stepTowersAndBullets(this, dt, postGrid);
       stepArchersAndArrows(this, dt, postGrid);
     }
     this._activeSlowTowers = null;
+    this._slowGrid = null;
     this.sampleMatchStats(this.gameOver);
   }
 
@@ -1860,11 +2011,20 @@ export class GameEngine {
   }
 
   handleBaseCapture(base, oldOwnerId, newOwnerId) {
-    // Detach any surviving soldiers of oldOwnerId from this base's garrison slots
-    for (const s of this.soldiers.values()) {
-      if (s.garrison && s.garrison.baseId === base.id) {
-        s.garrison = null;
+    // Detach any surviving soldiers of oldOwnerId from this base's garrison slots in O(local garrison)
+    for (let r = 0; r < base.ringSlots.length; r++) {
+      const ring = base.ringSlots[r];
+      for (let i = 0; i < ring.length; i++) {
+        const sId = ring[i];
+        if (sId !== null) {
+          const s = this.soldiers.get(sId);
+          if (s && s.garrison && s.garrison.baseId === base.id) s.garrison = null;
+        }
       }
+    }
+    for (let i = 0; i < base.outerRing.length; i++) {
+      const s = this.soldiers.get(base.outerRing[i].soldierId);
+      if (s && s.garrison && s.garrison.baseId === base.id) s.garrison = null;
     }
 
     // Tower rule: towers are bound to the base and transfer to the new owner on capture
@@ -1881,6 +2041,21 @@ export class GameEngine {
         }
         if (this.time <= GAME_CONFIG.OPENING_PHASE_SECONDS) capFaction.stats.openingCaptures++;
       }
+      if (!this._countsDirty) {
+        const kP = getFactionCapMultiplier(this.getActivePlayerCount());
+        if (oldOwnerId && this.factions.has(oldOwnerId)) {
+          const of = this.factions.get(oldOwnerId);
+          of.baseCount = Math.max(0, of.baseCount - 1);
+          of.populationCap = of.baseCount * kP;
+        }
+        if (capFaction) {
+          capFaction.baseCount++;
+          if (capFaction.baseCount > capFaction.maxBaseCount) {
+            capFaction.maxBaseCount = capFaction.baseCount;
+          }
+          capFaction.populationCap = capFaction.baseCount * kP;
+        }
+      }
     }
     base.maxHp = this.getBaseMaxHp(base.level, newOwnerId);
     base.hp = 0; // Section 2.4: Captured base HP stays at 0!
@@ -1890,7 +2065,9 @@ export class GameEngine {
     base.ringSlots = this.createEmptyRings(base.level);
     base.outerRing = [];
 
-    this.recalculateFactionCounts();
+    if (this._countsDirty) {
+      this.recalculateFactionCounts();
+    }
 
     // Check if oldOwnerId lost all bases -> eliminate immediately (Sections 1.1 & 10.8)
     if (oldOwnerId && this.factions.has(oldOwnerId)) {
@@ -2014,13 +2191,20 @@ export class GameEngine {
     if (soldier.garrison) {
       this.removeSoldierFromGarrison(soldier, false);
     }
-    this.soldiers.delete(soldier.id);
+    if (this.soldiers.delete(soldier.id)) {
+      this._soldierSetVersion++;
+      if (!this._countsDirty) {
+        const f = this.factions.get(soldier.factionId);
+        if (f && f.soldierCount > 0) f.soldierCount--;
+      }
+    }
   }
 
   /**
    * Compact snapshot serialization for WebSocket/SSE broadcast & client rendering.
    */
-  getSnapshot() {
+  getSnapshot(options = {}) {
+    const includeSoldiers = options.includeSoldiers !== false;
     const factions = [];
     for (const f of this.factions.values()) {
       factions.push({
@@ -2065,19 +2249,20 @@ export class GameEngine {
       });
     }
 
-    // Compact tuple format for fast network serialization when hundreds of dots are on field:
-    // [id, factionId, x, y, stateCode, isArcherFlag] where stateCode: 0=IDLE, 1=MOVING, 2=AUTO_ATTACK, 3=FROZEN
     const stateToCode = { IDLE: 0, MOVING: 1, AUTO_ATTACK: 2, FROZEN: 3 };
-    const soldiers = [];
-    for (const s of this.soldiers.values()) {
-      soldiers.push([
-        s.id,
-        s.factionId,
-        Math.round(s.x * 10) / 10,
-        Math.round(s.y * 10) / 10,
-        stateToCode[s.state] ?? 0,
-        s.isArcher ? 1 : 0,
-      ]);
+    let soldiers = null;
+    if (includeSoldiers) {
+      soldiers = [];
+      for (const s of this.soldiers.values()) {
+        soldiers.push([
+          s.id,
+          s.factionId,
+          Math.round(s.x * 10) / 10,
+          Math.round(s.y * 10) / 10,
+          stateToCode[s.state] ?? 0,
+          s.isArcher ? 1 : 0,
+        ]);
+      }
     }
 
     const towers = [];
@@ -2109,7 +2294,7 @@ export class GameEngine {
       arrows.push([aId, a.factionId, Math.round(a.x * 10) / 10, Math.round(a.y * 10) / 10]);
     }
 
-    return {
+    const out = {
       tick: this.tick,
       time: Math.round(this.time * 100) / 100,
       phase: this.phase,
@@ -2122,7 +2307,6 @@ export class GameEngine {
       winnerFactionId: this.winnerFactionId,
       factions,
       bases,
-      soldiers,
       towers,
       bullets,
       arrows,
@@ -2130,5 +2314,58 @@ export class GameEngine {
       notices: this.notices.slice(-6),
       summary: this.gameOver ? this.getMatchSummary() : null,
     };
+    if (includeSoldiers) out.soldiers = soldiers;
+    return out;
+  }
+
+  /**
+   * Builds a delta snapshot directly against lastSoldierState without allocating tuples for unchanged soldiers.
+   */
+  getDeltaSnapshot(lastSoldierState, forceFull = false) {
+    if (forceFull) {
+      const snap = this.getSnapshot({ includeSoldiers: true });
+      lastSoldierState.clear();
+      for (let i = 0; i < snap.soldiers.length; i++) {
+        const s = snap.soldiers[i];
+        lastSoldierState.set(s[0], s);
+      }
+      return snap;
+    }
+
+    const snap = this.getSnapshot({ includeSoldiers: false });
+    const stateToCode = { IDLE: 0, MOVING: 1, AUTO_ATTACK: 2, FROZEN: 3 };
+    const changed = [];
+
+    for (const s of this.soldiers.values()) {
+      const rx = Math.round(s.x * 10) / 10;
+      const ry = Math.round(s.y * 10) / 10;
+      const sc = stateToCode[s.state] ?? 0;
+      const isA = s.isArcher ? 1 : 0;
+      const prev = lastSoldierState.get(s.id);
+      if (
+        !prev ||
+        Math.abs(rx - prev[2]) > 0.2 ||
+        Math.abs(ry - prev[3]) > 0.2 ||
+        sc !== prev[4] ||
+        isA !== prev[5] ||
+        s.factionId !== prev[1]
+      ) {
+        const tuple = [s.id, s.factionId, rx, ry, sc, isA];
+        changed.push(tuple);
+        lastSoldierState.set(s.id, tuple);
+      }
+    }
+
+    const removed = [];
+    for (const oldId of lastSoldierState.keys()) {
+      if (!this.soldiers.has(oldId)) {
+        removed.push(oldId);
+        lastSoldierState.delete(oldId);
+      }
+    }
+
+    snap.soldiersDelta = changed;
+    snap.removedSoldiers = removed;
+    return snap;
   }
 }

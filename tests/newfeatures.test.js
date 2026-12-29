@@ -754,4 +754,73 @@ test('SCORCHED_EARTH: keeps original owner at 0 HP for 3s, blocks all heal/attac
   assert.equal(e.isBaseScorched(target), true);
 });
 
+test('Optimization invariants: baseGrid, incremental counts, delta snapshots, and AI Top-K match exact rules', () => {
+  const e = new GameEngine({
+    seed: 2026,
+    enableCards: true,
+    openingShieldDuration: 0,
+    players: [
+      { id: 'A', isAI: true, cards: ['SLOW_TOWER', 'SHOCKWAVE_TOWER', 'ARCHER_CONVERSION'] },
+      { id: 'B', isAI: true, cards: ['GUN_TOWER', 'FIRE_TOWER', 'PERMANENT_SPEED'] },
+      { id: 'C', isAI: true, cards: ['SLOW_TOWER', 'EXTRA_TROOP_RING', 'BASE_PROD_BOOST'] },
+    ],
+  });
+  const ai = new AIController(e);
+
+  // Verify Top-K pickNearestSoldiers returns exact same set of K closest soldiers as full sort
+  const pts = [];
+  for (let i = 0; i < 40; i++) {
+    pts.push({ id: i + 1, x: (i * 37) % 500, y: (i * 53) % 400 });
+  }
+  const picked = ai.pickNearestSoldiers(pts, 200, 200, 7);
+  const expectedIds = pts
+    .slice()
+    .sort((a, b) => Math.hypot(a.x - 200, a.y - 200) - Math.hypot(b.x - 200, b.y - 200))
+    .slice(0, 7)
+    .map((s) => s.id)
+    .sort((a, b) => a - b);
+  assert.deepEqual(
+    picked.map((s) => s.id).sort((a, b) => a - b),
+    expectedIds,
+    'Top-K max-heap returns exact K nearest soldiers'
+  );
+
+  // Verify direct delta snapshot tracking
+  const lastState = new Map();
+  const s1 = e.addSoldier({ factionId: 'A', x: 100, y: 100 });
+  const s2 = e.addSoldier({ factionId: 'B', x: 900, y: 700 });
+  const full = e.getDeltaSnapshot(lastState, true);
+  assert.ok(Array.isArray(full.soldiers) && full.soldiers.length >= 2);
+
+  // Unchanged tick -> delta omits stationary soldiers
+  const deltaIdle = e.getDeltaSnapshot(lastState, false);
+  assert.equal(deltaIdle.soldiers, undefined);
+  assert.equal(deltaIdle.soldiersDelta.length, 0);
+  assert.equal(deltaIdle.removedSoldiers.length, 0);
+
+  // Move s1 and destroy s2 -> delta reports s1 update and s2 removal
+  s1.x = 120;
+  e.destroySoldier(s2);
+  const deltaChanged = e.getDeltaSnapshot(lastState, false);
+  assert.ok(deltaChanged.soldiersDelta.some((t) => t[0] === s1.id && t[2] === 120));
+  assert.ok(deltaChanged.removedSoldiers.includes(s2.id));
+
+  // Run 600 ticks (10 seconds) with full AI + towers + archers and verify incremental counts stay 100% synced
+  for (let i = 0; i < 600; i++) {
+    ai.update(DT);
+    e.step(DT);
+  }
+  const incSoldiers = new Map();
+  for (const f of e.factions.values()) incSoldiers.set(f.id, f.soldierCount);
+  e.recalculateFactionCounts();
+  for (const f of e.factions.values()) {
+    assert.equal(
+      incSoldiers.get(f.id),
+      f.soldierCount,
+      `incremental soldierCount matches authoritative count for ${f.id}`
+    );
+  }
+});
+
+
 
