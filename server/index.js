@@ -310,12 +310,14 @@ class Room {
       maxPlayers: this.maxPlayers,
       aiFill: this.aiFill,
       hostFactionId: this.hostFactionId,
+      waitingInBattleCount: this.slots.filter((s) => s.connected && !s.inLobby).length,
       slots: this.slots.map((s) => ({
         factionId: s.factionId,
         index: s.index,
         color: s.color,
         isAI: s.isAI,
         connected: s.connected,
+        inLobby: Boolean(s.inLobby),
         userId: s.userId || null,
         displayName: s.isAI
           ? 'AI'
@@ -383,6 +385,7 @@ class Room {
         factionId,
         index: idx,
         color: getFactionColor(idx),
+        inLobby: false,
       };
       if (updated.userId && this.mode !== 'SANDBOX') {
         userActiveMatches.set(updated.userId, {
@@ -496,7 +499,7 @@ class Room {
     }, Math.round(1000 / GAME_CONFIG.SNAPSHOT_RATE));
   }
 
-  resetToLobby() {
+  resetToLobby(initiatorConn = null) {
     this.stopLoops();
     this.engine = null;
     this.aiController = null;
@@ -527,6 +530,7 @@ class Room {
           token,
           conn: human.conn,
           connected: true,
+          inLobby: initiatorConn ? human.conn === initiatorConn : true,
           userId: human.userId || human.conn.userId || null,
         });
       } else {
@@ -538,6 +542,7 @@ class Room {
           token,
           conn: null,
           connected: false,
+          inLobby: false,
           userId: null,
         });
       }
@@ -631,11 +636,15 @@ function detachConnectionFromCurrentRoom(conn, triggerFreeze = true) {
 
   slot.conn = null;
   slot.connected = false;
+  slot.inLobby = false;
 
   if (room.status === 'FINISHED') {
     if (!room.slots.some((s) => !s.isAI && s.conn)) {
       room.destroy();
       rooms.delete(room.id);
+    } else if (room.hostFactionId === factionId) {
+      const nextHost = room.slots.find((s) => !s.isAI && s.conn);
+      if (nextHost) room.hostFactionId = nextHost.factionId;
     }
     return;
   }
@@ -721,6 +730,7 @@ function handleClientMessage(conn, msg) {
         hostSlot.conn = conn;
         hostSlot.connected = true;
         hostSlot.isAI = false;
+        hostSlot.inLobby = true;
         conn.roomId = room.id;
         conn.factionId = hostSlot.factionId;
         bindUserToSlot(conn.userId, room, hostSlot);
@@ -763,6 +773,7 @@ function handleClientMessage(conn, msg) {
       openSlot.conn = conn;
       openSlot.connected = true;
       openSlot.isAI = false;
+      openSlot.inLobby = true;
       conn.roomId = room.id;
       conn.factionId = openSlot.factionId;
       bindUserToSlot(conn.userId, room, openSlot);
@@ -794,6 +805,14 @@ function handleClientMessage(conn, msg) {
         conn.send({ type: 'ERROR', message: '只有房主可以開始對局。' });
         return;
       }
+      const stillInBattle = room.slots.filter((s) => s.connected && !s.inLobby);
+      if (stillInBattle.length > 0) {
+        conn.send({
+          type: 'ERROR',
+          message: `尚有 ${stillInBattle.length} 位玩家未離開原本的對戰頁面，請等全員回到房間大廳後再開始。`,
+        });
+        return;
+      }
       const connectedHumans = room.slots.filter((s) => s.connected).length;
       if (!room.aiFill && connectedHumans < 2) {
         conn.send({
@@ -813,7 +832,7 @@ function handleClientMessage(conn, msg) {
         return;
       }
       if (room.status === 'FINISHED') {
-        room.resetToLobby();
+        room.resetToLobby(conn);
         const lobby = room.getLobbyState();
         const mySlot = room.slots.find((s) => s.conn === conn);
         if (mySlot) {
@@ -841,6 +860,7 @@ function handleClientMessage(conn, msg) {
       } else if (room.status === 'LOBBY') {
         const mySlot = room.slots.find((s) => s.conn === conn);
         if (mySlot) {
+          mySlot.inLobby = true;
           conn.send({
             type: 'ROOM_JOINED',
             roomId: room.id,
@@ -1229,6 +1249,7 @@ function handleClientMessage(conn, msg) {
       targetSlot.conn = conn;
       targetSlot.connected = true;
       targetSlot.isAI = false;
+      targetSlot.inLobby = true;
       conn.roomId = room.id;
       conn.factionId = targetSlot.factionId;
       bindUserToSlot(conn.userId, room, targetSlot);

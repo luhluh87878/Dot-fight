@@ -3262,12 +3262,14 @@ function renderLobby(lobby) {
     dot.className = 'slot-dot';
     dot.style.backgroundColor = s.color;
     const txt = document.createElement('span');
+    const hostTag = s.factionId === lobby.hostFactionId ? ' [房主]' : '';
+    const battleTag = s.connected && s.inLobby === false ? ' (結算中)' : '';
     txt.textContent = s.connected
-      ? `${s.factionId} · ${s.displayName || '已連線'}`
+      ? `${s.factionId} · ${s.displayName || '已連線'}${hostTag}${battleTag}`
       : lobby.aiFill
         ? `${s.factionId} · AI 候補`
         : `${s.factionId} · 等待中`;
-    if (!s.connected) txt.style.color = 'var(--text-muted)';
+    if (!s.connected || s.inLobby === false) txt.style.color = 'var(--text-muted)';
     card.appendChild(dot);
     card.appendChild(txt);
 
@@ -3347,13 +3349,18 @@ function renderLobby(lobby) {
   }
 
   const isHost = state.myFactionId === lobby.hostFactionId;
+  const waitingCount = Number(lobby.waitingInBattleCount) || 0;
   const aiCheck = document.getElementById('lobby-ai-checkbox');
   aiCheck.checked = lobby.aiFill;
   aiCheck.disabled = !isHost;
-  document.getElementById('btn-lobby-start').disabled = !isHost;
-  document.getElementById('btn-lobby-start').textContent = isHost
-    ? '開始對局'
-    : '等待房主開始...';
+  const startBtn = document.getElementById('btn-lobby-start');
+  startBtn.disabled = !isHost || waitingCount > 0;
+  startBtn.textContent =
+    waitingCount > 0
+      ? `等待全員回到大廳 (${waitingCount} 人)`
+      : isHost
+        ? '開始對局'
+        : '等待房主開始...';
 }
 
 document.getElementById('lobby-ai-checkbox').addEventListener('change', (e) => {
