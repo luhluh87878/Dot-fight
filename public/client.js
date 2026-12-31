@@ -1461,8 +1461,16 @@ function ingestSnapshot(snap, snapPositionsImmediately = false) {
       wide: true,
       buttons: [
         {
-          label: '返回主選單',
+          label: '再比一場',
           primary: true,
+          onClick: () => {
+            hideModal();
+            requestRematch();
+          },
+        },
+        {
+          label: '返回主選單',
+          primary: false,
           onClick: () => {
             hideModal();
             returnToMainMenu(true);
