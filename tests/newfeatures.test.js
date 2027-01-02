@@ -670,7 +670,7 @@ test('AI Atomic Strategy Pool: A/B/C weighted selection, threat scoring, anti-su
   assert.ok(e.time > 4.5, 'simulation advanced smoothly with AIController');
 });
 
-test('SCORCHED_EARTH: keeps original owner at 0 HP for 3s, blocks all heal/attack, with 10s per-base cooldown', () => {
+test('SCORCHED_EARTH: keeps original owner at 0 HP for 1.5s, blocks all heal/attack, with 10s per-base cooldown', () => {
   const e = new GameEngine({
     seed: 909,
     enableCards: true,
@@ -694,7 +694,7 @@ test('SCORCHED_EARTH: keeps original owner at 0 HP for 3s, blocks all heal/attac
 
   const target = e.bases.get('Target');
 
-  // 1. B reduces Target (owned by A with SCORCHED_EARTH) to 0 HP -> Target STAYS owned by A at 0 HP and scorched for 3s
+  // 1. B reduces Target (owned by A with SCORCHED_EARTH) to 0 HP -> Target STAYS owned by A at 0 HP and scorched for 1.5s
   const hitB = e.addSoldier({ factionId: 'B', x: target.x + 20, y: target.y });
   e.issueCommand('B', [hitB.id], { type: 'BASE', baseId: 'Target' });
   run(e, 0.5);
@@ -703,7 +703,7 @@ test('SCORCHED_EARTH: keeps original owner at 0 HP for 3s, blocks all heal/attac
   assert.equal(e.isBaseScorched(target), true);
   assert.equal(e.getSnapshot().bases.find((b) => b.id === 'Target').scorched, true);
 
-  // 2. Within 3s, A cannot heal Target, and neither B nor C can capture it
+  // 2. Within 1.5s, A cannot heal Target, and neither B nor C can capture it
   const healA = e.addSoldier({ factionId: 'A', x: target.x - 20, y: target.y });
   e.issueCommand('A', [healA.id], { type: 'BASE', baseId: 'Target' });
   const retryB = e.addSoldier({ factionId: 'B', x: target.x + 20, y: target.y });
@@ -711,11 +711,11 @@ test('SCORCHED_EARTH: keeps original owner at 0 HP for 3s, blocks all heal/attac
   const retryC = e.addSoldier({ factionId: 'C', x: target.x + 20, y: target.y + 10 });
   e.issueCommand('C', [retryC.id], { type: 'BASE', baseId: 'Target' });
   run(e, 0.5);
-  assert.equal(target.ownerId, 'A', 'within 3s, ownership cannot change');
-  assert.equal(target.hp, 0, 'within 3s, even owner A cannot heal Target');
+  assert.equal(target.ownerId, 'A', 'within 1.5s, ownership cannot change');
+  assert.equal(target.hp, 0, 'within 1.5s, even owner A cannot heal Target');
 
-  // 3. Advance past 3s -> scorched lock expires, C can now capture at 0 HP
-  run(e, 2.6);
+  // 3. Advance past 1.5s -> scorched lock expires, C can now capture at 0 HP
+  run(e, 1.1);
   assert.equal(e.isBaseScorched(target), false);
   const cIds = [];
   for (let i = 0; i < 6; i++) {
@@ -723,7 +723,7 @@ test('SCORCHED_EARTH: keeps original owner at 0 HP for 3s, blocks all heal/attac
   }
   e.issueCommand('C', cIds, { type: 'BASE', baseId: 'Target' });
   run(e, 0.8);
-  assert.equal(target.ownerId, 'C', 'after 3s expires, C captures Target');
+  assert.equal(target.ownerId, 'C', 'after 1.5s expires, C captures Target');
 
   // 4. Within 10s cooldown from first trigger (t ~ 4.4s), B captures from C, then A reduces B's 1-HP Target to 0 -> cooldown blocks SCORCHED_EARTH
   const bIds1 = [];

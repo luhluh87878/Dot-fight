@@ -1875,7 +1875,7 @@ export class GameEngine {
         base.upgradeProgress = 0;
       }
 
-      // Card: SCORCHED_EARTH — when an owned base hits 0 HP, keep original ownership for 3s (10s per-base cooldown)
+      // Card: SCORCHED_EARTH — when an owned base hits 0 HP, keep original ownership for 1.5s (10s per-base cooldown)
       if (captured && prevOwnerId && this.factions.has(prevOwnerId)) {
         const ownerFaction = this.factions.get(prevOwnerId);
         if (
