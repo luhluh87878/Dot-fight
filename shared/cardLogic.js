@@ -604,14 +604,18 @@ export function stepTowersAndBullets(engine, dt, spatialGrid = null) {
         if (dx2 * dx2 + dy2 * dy2 <= fireReach * fireReach && t.cooldownTimer <= 0) {
           t.cooldownTimer = GAME_CONFIG.GUN_TOWER_INTERVAL;
           const bAngle = Math.atan2(dy2, dx2);
-          engine.bullets.set(`BL${engine.nextBulletId++}`, {
-            factionId: t.ownerId,
-            x: ntx,
-            y: nty,
-            vx: Math.cos(bAngle) * GAME_CONFIG.GUN_BULLET_SPEED,
-            vy: Math.sin(bAngle) * GAME_CONFIG.GUN_BULLET_SPEED,
-            life: 1.5,
-          });
+          const spreadRad = Math.PI / 4;
+          for (const offset of [-spreadRad, 0, spreadRad]) {
+            const angle = bAngle + offset;
+            engine.bullets.set(`BL${engine.nextBulletId++}`, {
+              factionId: t.ownerId,
+              x: ntx,
+              y: nty,
+              vx: Math.cos(angle) * GAME_CONFIG.GUN_BULLET_SPEED,
+              vy: Math.sin(angle) * GAME_CONFIG.GUN_BULLET_SPEED,
+              life: 1.5,
+            });
+          }
         }
       }
     } else if (t.type === 'SHOCKWAVE') {

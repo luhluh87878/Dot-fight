@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CARD_CATALOG, DRAFT_PICK_COUNT } from '../shared/cards.js';
-import { GAME_CONFIG } from '../shared/config.js';
+import { GAME_CONFIG, getBaseEffectiveRadius } from '../shared/config.js';
 import { GameEngine } from '../shared/engine.js';
 import { generateMap } from '../shared/mapGen.js';
 import { SeededRNG } from '../shared/prng.js';
@@ -822,5 +822,60 @@ test('Optimization invariants: baseGrid, incremental counts, delta snapshots, an
   }
 });
 
+test('GUN_TOWER fires 3 bullets spaced 45 degrees apart with center aimed at target', () => {
+  const e = new GameEngine({
+    seed: 'gun-spread-45',
+    draftEnabled: false,
+    factions: [
+      { id: 'A', isAI: false, cards: ['GUN_TOWER'] },
+      { id: 'B', isAI: false, cards: [] },
+    ],
+    customMap: {
+      width: 1000,
+      height: 800,
+      bases: [
+        { id: 'B1', x: 300, y: 300, ownerId: 'A', level: 1, hp: 5, maxLevel: 5 },
+        { id: 'B2', x: 800, y: 600, ownerId: 'B', level: 1, hp: 5, maxLevel: 5 },
+      ],
+    },
+  });
+  e.towers.clear();
+  e.bullets.clear();
 
+  const base = e.bases.get('B1');
+  const rBase = getBaseEffectiveRadius(base);
+  e.towers.set('T1', {
+    id: 'T1',
+    type: 'GUN',
+    baseId: 'B1',
+    ownerId: 'A',
+    angle: 0,
+    cooldownTimer: 0,
+  });
 
+  // Place enemy soldier directly to the right of the tower muzzle (angle = 0)
+  const target = e.addSoldier({ factionId: 'B', x: base.x + rBase + 15, y: base.y });
+  const expectedCenterAngle = Math.atan2(target.y - base.y, target.x - (base.x + rBase));
+
+  e.step(1 / 60);
+
+  const bullets = Array.from(e.bullets.values());
+  assert.equal(bullets.length, 3, 'gun tower must fire 3 bullets at once');
+
+  const angles = bullets
+    .map((b) => Math.atan2(b.vy, b.vx))
+    .sort((a, b) => a - b);
+
+  const expected = [
+    expectedCenterAngle - Math.PI / 4,
+    expectedCenterAngle,
+    expectedCenterAngle + Math.PI / 4,
+  ].sort((a, b) => a - b);
+
+  for (let i = 0; i < 3; i++) {
+    assert.ok(
+      Math.abs(angles[i] - expected[i]) < 1e-6,
+      `bullet ${i} angle ${angles[i]} should match expected ${expected[i]}`
+    );
+  }
+});

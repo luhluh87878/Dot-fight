@@ -140,7 +140,7 @@ function exhaustive() {
   <h3>G. 防禦塔參數</h3>
   <ul class="rules-list">
     <li>環繞速度 ${C.TOWER_ORBIT_SPEED} rad/s。</li>
-    <li>砲塔：偵測 ${C.GUN_TOWER_DETECT_MULT}×、攻擊 ${C.GUN_TOWER_ATTACK_MULT}× 據點半徑；間隔 ${C.GUN_TOWER_INTERVAL}s；子彈速度 ${C.GUN_BULLET_SPEED}、半徑 ${C.GUN_BULLET_RADIUS}。</li>
+    <li>砲塔：偵測 ${C.GUN_TOWER_DETECT_MULT}×、攻擊 ${C.GUN_TOWER_ATTACK_MULT}× 據點半徑；間隔 ${C.GUN_TOWER_INTERVAL}s；每次發射 3 顆子彈（各自夾 45°、中央瞄準目標），子彈速度 ${C.GUN_BULLET_SPEED}、半徑 ${C.GUN_BULLET_RADIUS}。</li>
     <li>震波塔：半徑 ${C.SHOCKWAVE_RADIUS_MULT}× 據點半徑，間隔 ${C.SHOCKWAVE_INTERVAL}s。</li>
     <li>火焰塔：偵測 ${C.FIRE_TOWER_DETECT_MULT}×、火焰 ${C.FIRE_TOWER_FLAME_MULT}× 據點半徑，扇形 45°，燃燒 ${C.FIRE_TOWER_BURN_DURATION}s，冷卻 ${C.FIRE_TOWER_COOLDOWN}s。</li>
     <li>緩速塔：半徑 ${C.SLOW_TOWER_RADIUS_MULT}×，敵方速度乘 ${C.SLOW_TOWER_SPEED_MULT}（多座重疊時連乘）。</li>
